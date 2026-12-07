@@ -25,6 +25,7 @@ checked-out branch and may include work newer than an installed stable release; 
 | Follow shared UI conventions | [v2 design system](ui-v2-design-system.md) |
 | Follow repository-specific working rules | [AGENTS.md](../AGENTS.md) |
 | Plan remaining product and reliability work | [Roadmap](../PROJECT.md#roadmap) |
+| Review the proposed capture details and location experience | [Displayed photo metadata and location plan](photo-metadata-plan.md) |
 | Promote tested work through releases | [Branch and release flow](../PROJECT.md#branch-and-release-flow) |
 | Review signing trust and administrator setup | [Signing setup](../release/README.md) |
 
