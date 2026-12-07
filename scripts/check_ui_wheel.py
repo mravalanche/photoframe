@@ -41,6 +41,12 @@ def main(directory: Path) -> None:
     }
     if missing_icons := required_icons - packaged:
         raise SystemExit(f"The packaged UI is missing branding assets: {sorted(missing_icons)}")
+    required_maps = {
+        f"photoframe/static/vendor/maplibre/{name}"
+        for name in ("maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "LICENSE.txt")
+    }
+    if missing_maps := required_maps - packaged:
+        raise SystemExit(f"The packaged UI is missing map assets: {sorted(missing_maps)}")
     print(f"Packaged v2 stylesheet: {len(stylesheet):,} bytes")
 
 

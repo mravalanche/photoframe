@@ -125,11 +125,18 @@ class MockRenderCoordinator:
                     complete_photo_id = state.photo_id
                     self._on_complete = None
                     self._on_failure = None
+                    if complete_callback and complete_photo_id:
+                        # Match the hardware path: a completed output and its
+                        # snapshot are published before another render can start.
+                        self._display_lock.acquire()
                 result = state.model_copy(deep=True)
         if timeout_callback and timeout_message:
             timeout_callback(timeout_message)
         if complete_callback and complete_photo_id:
-            complete_callback(complete_photo_id)
+            try:
+                complete_callback(complete_photo_id)
+            finally:
+                self._display_lock.release()
         return result
 
     def start_hardware(
@@ -262,13 +269,15 @@ class RenderService:
         on_complete: Callable[[str], None] | None = None,
         on_failure: Callable[[str], None] | None = None,
         operation_id: str | None = None,
+        *,
+        simulate: bool = False,
     ) -> RenderState:
         with self._start_lock:
             state = self.coordinator.snapshot()
             if state.active or self.coordinator.hardware_busy:
                 return state
             refresh = self.refresh
-            if refresh is None:
+            if refresh is None or simulate:
                 self.prepare(photo_id)
                 return self.coordinator.start(
                     photo_id,

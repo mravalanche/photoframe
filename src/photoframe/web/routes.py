@@ -1,7 +1,7 @@
 import os
 import secrets as secure_random
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -12,11 +12,12 @@ from zoneinfo import ZoneInfo
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import __version__
+from ..image_processing import ImageProcessingError
 from ..lifecycle import RefreshWorker, health_payload
 from ..models import NetworkAccess, PhotoFraming, PhotoOrder, ScheduleMode
 from ..providers import ConfiguredProviderResolver, DemoProvider, ProviderError, ProviderResolver
@@ -40,7 +41,11 @@ from .forms import (
     WorkflowForm,
     parse_rotation_seconds,
 )
+from .images import public_rendition
 from .updates import register_updates
+
+MAP_TILE_ORIGIN = "https://tiles.openfreemap.org"
+MAP_CONNECTION_POLICY = f"connect-src 'self' {MAP_TILE_ORIGIN}"
 
 
 def schedule_label(target: datetime | None, timezone: str, now: datetime | None = None) -> str:
@@ -75,6 +80,10 @@ def photo_layout_label(framing: PhotoFraming) -> str:
         "black": "Black",
     }[framing.matte]
     return f"Whole photo · {background}"
+
+
+def photo_date_label(value: date | None) -> str | None:
+    return f"{value.day} {value:%b %Y}" if value else None
 
 
 def rotation_interval_label(seconds: int) -> str:
@@ -131,6 +140,18 @@ def create_app(
         runtime.refresh_lifecycle()
 
     app = FastAPI(title="Photoframe", version=__version__)
+
+    @app.get("/static/vendor/maplibre/maplibre-gl-worker.mjs", include_in_schema=False)
+    def map_worker() -> FileResponse:
+        return FileResponse(
+            package / "static/vendor/maplibre/maplibre-gl-worker.mjs",
+            media_type="text/javascript",
+            headers={
+                "Content-Security-Policy": MAP_CONNECTION_POLICY,
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
     app.mount("/static", StaticFiles(directory=package / "static"), name="static")
     app.state.runtime = runtime
     app.state.album_change = album_change
@@ -225,6 +246,7 @@ def create_app(
             except (ProviderError, RuntimeError) as exc:
                 error = str(exc)
                 runtime.loaded = True
+        render_state = configuration.current_render_state(current)
         settings, albums, photos = runtime.workspace_snapshot()
         current_album_available = bool(
             settings.frame.album_id and any(album.id == settings.frame.album_id for album in albums)
@@ -234,14 +256,15 @@ def create_app(
         selection = active_selection(eligible, settings.frame, current)
         automatic_next = next_occurrence(settings.frame, settings.device.timezone, current)
         selection.next_change_at = automatic_next.due_at
-        render_state = configuration.current_render_state(current)
         selected_photo = runtime.photo(runtime.preview_id())
         rendered_photo = runtime.photo(
             runtime.renderer.rendered_photo_id() or settings.refresh_status.last_rendered_photo_id
         )
         if not rendered_photo:
             rendered_photo = runtime.preserved_display_photo()
-        snapshot_photo = runtime.displayed_snapshot_photo()
+        display_snapshot = runtime.displayed_snapshot(settings)
+        snapshot_photo = display_snapshot.photo if display_snapshot else None
+        display_metadata = snapshot_photo.metadata if snapshot_photo else None
         displayed_photo = snapshot_photo or rendered_photo
         render_photo = runtime.photo(render_state.photo_id)
         completion_age_seconds = (
@@ -338,7 +361,12 @@ def create_app(
             "unsupported_count": eligibility.unsupported,
             "selection": selection,
             "displayed_photo": displayed_photo,
-            "display_snapshot_available": snapshot_photo is not None,
+            "display_snapshot_available": display_snapshot is not None,
+            "displayed_revision": display_snapshot.revision if display_snapshot else None,
+            "displayed_date_label": photo_date_label(
+                display_metadata.photo_date if display_metadata else None
+            ),
+            "display_scope": settings.frame.photo_scope,
             "selected_photo": selected_photo,
             "render_photo": render_photo,
             "next_photo": following_photo,
@@ -466,6 +494,15 @@ def create_app(
                 "view": view,
                 "version": __version__,
             },
+            headers={
+                "Referrer-Policy": "same-origin",
+                "Content-Security-Policy": (
+                    f"{MAP_CONNECTION_POLICY}; img-src 'self' data: blob: {MAP_TILE_ORIGIN}; "
+                    "worker-src 'self'"
+                ),
+            }
+            if view == "frame"
+            else None,
         )
 
     @app.get("/ui/showcase", response_class=HTMLResponse)
@@ -524,7 +561,39 @@ def create_app(
 
     @app.get("/partials/frame-status", response_class=HTMLResponse)
     def frame_status_partial(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "_frame_status.html", workspace_context(request))
+        return templates.TemplateResponse(
+            request,
+            "_frame_status.html",
+            workspace_context(request),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/partials/photo-details", response_class=HTMLResponse)
+    def photo_details(request: Request, revision: str) -> HTMLResponse:
+        headers = {"Cache-Control": "no-store"}
+        settings = repository.load()
+        snapshot = runtime.displayed_snapshot(settings)
+        if not snapshot or snapshot.revision != revision:
+            return HTMLResponse(
+                "The frame changed. Open Photo details again.", status_code=409, headers=headers
+            )
+        photo = snapshot.photo
+        metadata = photo.metadata
+        return templates.TemplateResponse(
+            request,
+            "_photo_details.html",
+            {
+                "photo": photo,
+                "show_photo_location": settings.frame.show_photo_location,
+                "photo_date_label": photo_date_label(metadata.photo_date if metadata else None),
+                "photo_time_label": (
+                    metadata.photo_time.strftime("%H:%M")
+                    if metadata and metadata.photo_time is not None
+                    else None
+                ),
+            },
+            headers=headers,
+        )
 
     @app.get("/partials/render-status", response_class=HTMLResponse)
     def render_status_partial(request: Request) -> HTMLResponse:
@@ -709,17 +778,22 @@ def create_app(
             return await run_in_threadpool(workspace, request, error=str(exc))
 
     @app.get("/photos/displayed")
-    def displayed_snapshot() -> Response:
-        try:
-            if runtime.displayed_snapshot_photo() is None:
-                return Response(status_code=404)
-            return Response(
-                runtime.display_snapshot_path.read_bytes(),
-                media_type="image/png",
-                headers={"Cache-Control": "no-store"},
-            )
-        except OSError:
+    def displayed_snapshot(revision: str | None = None) -> Response:
+        png = runtime.displayed_snapshot_png(revision)
+        if png is None:
             return Response(status_code=404)
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/photo/information", response_class=HTMLResponse)
+    async def save_photo_information(request: Request) -> HTMLResponse:
+        form = await request.form()
+        location_enabled = form.get("show_photo_location") == "on"
+        await run_in_threadpool(
+            repository.update,
+            lambda settings: setattr(settings.frame, "show_photo_location", location_enabled),
+        )
+        message = "Photo locations are shown" if location_enabled else "Photo locations are hidden"
+        return await run_in_threadpool(workspace, request, notice=message)
 
     @app.get("/photos/{photo_id}/prepared")
     def prepared_photo(
@@ -732,6 +806,7 @@ def create_app(
             image = runtime.prepare_photo(photo_id, framing, preview=True)
             try:
                 output = BytesIO()
+                image.info.clear()
                 image.save(output, format="PNG")
                 return Response(
                     output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"}
@@ -839,10 +914,12 @@ def create_app(
                 if size == "preview"
                 else provider.thumbnail(photo_id)
             )
+            if provider is not runtime.demo_provider:
+                content, media_type = public_rendition(content)
             return Response(
                 content, media_type=media_type, headers={"Cache-Control": "private, max-age=300"}
             )
-        except ProviderError as exc:
+        except (ProviderError, ImageProcessingError) as exc:
             return Response(str(exc), status_code=502, media_type="text/plain")
 
     @app.get("/health/live")

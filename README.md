@@ -114,6 +114,14 @@ explain when an administrator upgrade is needed to enable this option. See the
 **Undo** or restore it from **Hidden from this frame**. A hidden photo already on the frame stays visible
 until the next update.
 
+On **Frame**, the date beneath **On frame** comes from Immich. **Photo details** shows the available
+time, camera and dimensions for the last photo that successfully reached the frame. In **Frame
+settings → Photo information**, enable **Show photo location** to see Immich's place name and
+recorded coordinates. The setting starts off. When enabled, location is visible to any client that
+can reach this Photoframe. For GPS coordinates in map coverage, **Load map** opens a map inside the
+details dialog. OpenFreeMap receives requests for the area you're viewing. Place names and
+coordinates remain available without internet. The physical display continues to show the photo.
+
 For interval schedules, choose a common duration with the slider or an exact duration from
 30 seconds to 30 days with **Custom interval**. Daily and weekly schedules are still available.
 

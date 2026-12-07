@@ -1,6 +1,7 @@
 {% import "components/surfaces.html" as surfaces %}
 {% import "components/actions.html" as actions %}
 {% import "components/branding.html" as branding %}
+{% import "components/dialog.html" as dialogs %}
 {% import "components/icons.html" as icons %}
 {% import "components/navigation.html" as navigation %}
 {% set active_nav = 'settings' if settings_section else view|default('frame') %}
@@ -28,6 +29,7 @@
   <script src="/static/thumbnails.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>
   <script src="/static/tab-identity.js?v={{ version }}&amp;rev={{ ui_revision }}"></script>
   <script src="/static/vendor/htmx-2.0.4.min.js" defer></script>
+  {% if active_nav == 'frame' %}<script src="/static/photo-details.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>{% endif %}
 </head>
 <body data-page="{{ 'settings' if settings_section else view|default('frame') }}" class="min-h-screen bg-base-200 text-base-content">
   <header class="sticky top-0 z-50 border-b border-base-300 bg-base-100/95 backdrop-blur">
@@ -63,6 +65,12 @@
     {% endif %}
   </main>
   </div>
+  {% if active_nav == 'frame' %}
+    {% call dialogs.dialog('photo-details-dialog', 'Photo details') %}
+      <p class="pf-help mb-3 text-base-content/70" data-photo-details-status role="status" hidden></p>
+      <div data-photo-details-body></div>
+    {% endcall %}
+  {% endif %}
   <script>
     function setTheme(theme) {
       document.documentElement.dataset.theme = theme === 'dark' ? 'photoframe-dark' : 'photoframe-light';

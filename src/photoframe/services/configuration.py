@@ -603,21 +603,13 @@ class ConfigurationService:
         self._require_eligible(photo.id)
 
         try:
-            if self.runtime.has_display():
-                self.runtime.render_service.start(
-                    photo.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
-            else:
-                self.runtime.prepare_photo(photo.id)
-                self.runtime.renderer.start(
-                    photo.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
+            self.runtime.render_service.start(
+                photo.id,
+                operation_id=operation_id,
+                on_complete=self._manual_render_completed,
+                on_failure=self._manual_render_failed,
+                simulate=not self.runtime.has_display(),
+            )
         except ImageProcessingError:
             self.runtime.set_preview(None)
             raise
@@ -656,21 +648,13 @@ class ConfigurationService:
             cleared_preview = self.runtime.preview_id() is not None
             self.runtime.set_preview(None)
 
-            if self.runtime.has_display():
-                started = self.runtime.render_service.start(
-                    candidate.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
-            else:
-                self.runtime.prepare_photo(candidate.id)
-                started = self.runtime.renderer.start(
-                    candidate.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
+            started = self.runtime.render_service.start(
+                candidate.id,
+                operation_id=operation_id,
+                on_complete=self._manual_render_completed,
+                on_failure=self._manual_render_failed,
+                simulate=not self.runtime.has_display(),
+            )
             if started.photo_id != candidate.id:
                 raise ValueError(
                     "Another frame update started first; retry Next photo when it finishes"

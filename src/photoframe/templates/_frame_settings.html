@@ -38,5 +38,11 @@
         <div class="form-actions sm:col-span-2">{{ actions.button('Save settings', type='submit', disabled=not settings.frame.album_id) }}</div>
       </form>
     {% endcall %}
+    {% call surfaces.disclosure('Photo information', 'Location on' if settings.frame.show_photo_location else 'Location off', 'photo-information-settings', 'frame-settings', false, 'setting-card', {'data-settings-panel': 'photo-information', 'data-default-open': 'false'}) %}
+      <form method="post" action="/photo/information" hx-post="/photo/information" hx-target="#workspace" hx-swap="outerHTML" class="space-y-4">
+        {{ forms.checkbox_field('show-photo-location', 'show_photo_location', 'Show photo location', settings.frame.show_photo_location, help='Anyone who can open this Photoframe can view recorded photo locations when this is enabled.', attrs={'value': 'on'}) }}
+        {{ actions.button('Save photo information', type='submit') }}
+      </form>
+    {% endcall %}
   </div>
 </section>

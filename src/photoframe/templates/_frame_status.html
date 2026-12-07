@@ -1,7 +1,26 @@
 {% import "components/icons.html" as icons %}
-<section id="frame-status" class="frame-section card overflow-hidden border border-base-300 bg-base-100 shadow-sm" hx-get="/partials/frame-status" hx-trigger="{{ 'every 1s' if render_state.active or scheduled_transition_soon else 'every 15s' }}" hx-swap="outerHTML" aria-label="Current frame" tabindex="-1">
+{% import "components/actions.html" as actions %}
+{% set displayed_revision = displayed_revision|default(none) %}
+{% set photo_metadata = displayed_photo.metadata if displayed_photo else none %}
+{% set location_enabled = settings.frame.show_photo_location %}
+<section id="frame-status" class="frame-section card overflow-hidden border border-base-300 bg-base-100 shadow-sm" hx-get="/partials/frame-status" hx-trigger="{{ 'every 1s' if render_state.active or scheduled_transition_soon else 'every 15s' }}" hx-swap="outerHTML" aria-label="Current frame" tabindex="-1" data-display-scope="{{ display_scope|default('') }}" data-show-photo-location="{{ 'true' if location_enabled else 'false' }}">
   <div class="frame-meta flex flex-wrap items-start justify-between gap-3 border-b border-base-300 px-4 py-3 sm:px-5">
-    <div class="min-w-0"><span class="pf-eyebrow text-base-content/60">On frame</span><strong class="mt-1 block truncate text-sm font-semibold">{{ displayed_photo.filename if displayed_photo else 'Nothing selected yet' }}</strong>{% if render_state.active and render_state.operation_id and not render_intent_matches %}<small class="global-render-status mt-1 block text-sm text-info-content" role="status">Frame update in progress</small>{% endif %}</div>
+    <div class="min-w-0 basis-full sm:flex-1">
+      <span class="pf-eyebrow text-base-content/60">On frame</span>
+      <strong class="mt-1 block truncate text-sm font-semibold">{{ displayed_photo.filename if displayed_photo else 'Nothing selected yet' }}</strong>
+      {% if displayed_revision and displayed_photo %}
+        {% if displayed_date_label or (location_enabled and photo_metadata and photo_metadata.place) %}
+          <p class="pf-metadata mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-base-content/75">
+            {% if displayed_date_label %}<span>Photo date <time datetime="{{ photo_metadata.photo_date.isoformat() }}">{{ displayed_date_label }}</time></span>{% endif %}
+            {% if location_enabled and photo_metadata and photo_metadata.place %}<span class="min-w-0 break-words">{{ photo_metadata.place }}</span>{% endif %}
+          </p>
+        {% endif %}
+        {% if (displayed_photo.width and displayed_photo.height) or (photo_metadata and (photo_metadata.photo_time or photo_metadata.camera or (location_enabled and (photo_metadata.place or photo_metadata.latitude is not none)))) %}
+          {{ actions.button('Photo details', 'quiet', id='open-photo-details', attrs={'data-photo-details-trigger': displayed_revision, 'aria-haspopup': 'dialog', 'aria-controls': 'photo-details-dialog'}) }}
+        {% endif %}
+      {% endif %}
+      {% if render_state.active and render_state.operation_id and not render_intent_matches %}<small class="global-render-status mt-1 block text-sm text-info-content" role="status">Frame update in progress</small>{% endif %}
+    </div>
     <div class="schedule text-left sm:text-right"><span class="pf-eyebrow text-base-content/60">Next update</span><strong class="mt-1 block text-sm font-semibold">{{ next_change if selection.photo else 'Not scheduled' }}</strong></div>
   </div>
   {% if render_state.phase == RenderPhase.IDLE and selected_photo %}
@@ -17,7 +36,7 @@
     {% elif render_state.phase == RenderPhase.FAILED %}<div class="frame-transition failed absolute inset-x-3 top-3 z-10 flex items-center gap-3 rounded-box border border-error bg-error/95 p-3 text-error-content shadow-sm sm:inset-x-auto sm:right-4 sm:max-w-sm" role="alert" aria-atomic="true" data-frame-transition="failed"><span aria-hidden="true">!</span><div class="grid gap-0.5"><strong>Frame update failed</strong><span class="text-sm">The previous photo is still on the frame. See details below.</span></div></div>
     {% elif render_state.phase == RenderPhase.IDLE and scheduled_transition_soon %}<div class="frame-transition scheduled absolute inset-x-3 top-3 z-10 flex items-center gap-3 rounded-box border border-warning bg-warning/95 p-3 text-warning-content shadow-sm sm:inset-x-auto sm:right-4 sm:max-w-sm" role="status" aria-live="polite" aria-atomic="true" data-frame-transition="scheduled"><span class="loading loading-spinner loading-sm" aria-hidden="true"></span><div class="grid gap-0.5"><strong>Scheduled change approaching</strong><span class="text-sm">{{ next_photo.filename }} is due in {{ seconds_until_change }} seconds.</span></div></div>{% endif %}
     <div class="digital-frame {{ settings.frame.orientation.value }} overflow-hidden rounded-sm border-[10px] border-neutral bg-neutral shadow-xl {{ 'aspect-[7/10] w-[60%] max-w-xs' if settings.frame.orientation.value == 'portrait' else 'aspect-[16/10] w-full max-w-3xl' }}">
-      {% if displayed_photo %}<img class="h-full w-full {{ 'object-contain' if display_snapshot_available else 'object-cover' }}" src="{{ '/photos/displayed' if display_snapshot_available else '/thumbnail/' ~ displayed_photo.id ~ '?size=preview' }}{% if not display_snapshot_available and thumbnail_revision %}&amp;refresh={{ thumbnail_revision }}{% endif %}" alt="Photo currently on the frame">
+      {% if displayed_photo %}<img class="h-full w-full {{ 'object-contain' if display_snapshot_available else 'object-cover' }}" src="{{ '/photos/displayed' if display_snapshot_available else '/thumbnail/' ~ displayed_photo.id ~ '?size=preview' }}{% if display_snapshot_available and displayed_revision %}?revision={{ displayed_revision }}{% elif not display_snapshot_available and thumbnail_revision %}&amp;refresh={{ thumbnail_revision }}{% endif %}" alt="Photo currently on the frame">
       {% else %}<div class="frame-empty grid h-full place-content-center text-center text-neutral-content/70"><span class="font-display text-3xl">PF</span><p class="max-w-48 text-xs">No photo recorded. The display may still show its last image.</p></div>{% endif %}
     </div>
   </div>

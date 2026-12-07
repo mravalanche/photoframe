@@ -1,5 +1,10 @@
 # Displayed photo metadata and location plan
 
+The implementation uses the web Frame view on phones and desktops, an opt-in local location
+display, and an in-app OpenFreeMap popup with the exact pin drawn in the browser. The Inky
+caption and external map link below were considered during planning. See the
+[user guide](../README.md#basic-configuration) for the feature as implemented.
+
 Show the photo's date below its filename in the **On frame** card. Give viewers access to the
 available time, camera and dimensions through **Photo details**. A frame owner can enable location
 details for their trusted household network. Viewers can then read the place name locally and, when

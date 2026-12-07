@@ -1,11 +1,14 @@
+from datetime import date, timedelta
 from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from photoframe.image_processing import prepare_for_display
-from photoframe.models import Album, AppSettings, Photo
+from photoframe.models import Album, AppSettings, Photo, PhotoMetadata
+from photoframe.persistence import atomic_write
 from photoframe.web import create_app
 
 PHOTOS_VIEW = {"X-Photoframe-View": "photos"}
@@ -334,8 +337,6 @@ def test_same_server_new_key_clears_old_account_even_if_validation_fails(tmp_pat
     client.post("/photo/framing", data={"photo_id": "tall", "fit_mode": "fit", "matte": "black"})
     client.post("/photo/preview", data={"photo_id": "tall"})
     client.post("/render/start")
-    from datetime import timedelta
-
     started = runtime.renderer.snapshot().started_at
     assert started is not None
     runtime.renderer.update(runtime.repository.load().device, started + timedelta(seconds=30))
@@ -390,8 +391,6 @@ def test_successful_display_snapshot_survives_drafts_failure_hide_and_restart(tm
     client.post("/photo/framing", data={"photo_id": "tall", "fit_mode": "fit", "matte": "black"})
     client.post("/photo/preview", data={"photo_id": "tall"})
     client.post("/render/start")
-    from datetime import timedelta
-
     started = runtime.renderer.snapshot().started_at
     assert started is not None
     runtime.renderer.update(runtime.repository.load().device, started + timedelta(seconds=30))
@@ -419,6 +418,104 @@ def test_successful_display_snapshot_survives_drafts_failure_hide_and_restart(tm
         == original
     )
     assert "/photos/displayed" in client.get("/partials/frame-status").text
+
+
+def test_snapshot_keeps_prepared_photo_details_private_and_rejects_old_revision(tmp_path):
+    _app, _client, runtime = frame(tmp_path)
+    photo = runtime.photo("wide")
+    assert photo is not None
+    photo.metadata = PhotoMetadata(
+        photo_date=date(2024, 8, 1),
+        latitude=54.123456,
+        longitude=-1.987654,
+    )
+    started = runtime.render_service.start(
+        "wide", simulate=True, on_complete=runtime.record_display_snapshot
+    ).started_at
+    assert started is not None
+
+    # An Immich catalog refresh during the render must not relabel the pixels.
+    runtime.replace_photos(PhotoProvider().list_photos("album"))
+    runtime.renderer.update(runtime.repository.load().device, started + timedelta(seconds=30))
+    snapshot = runtime.displayed_snapshot()
+    assert snapshot is not None and snapshot.photo.metadata == photo.metadata
+    assert runtime.repository.load().refresh_status.display_snapshot_metadata == photo.metadata
+    restarted = create_app(tmp_path, lambda _kind: PhotoProvider()).state.runtime
+    assert restarted.displayed_snapshot() == snapshot
+    assert b"54.123456" not in runtime.display_snapshot_path.read_bytes()
+
+    served = runtime.displayed_snapshot_png(snapshot.revision)
+    assert served is not None
+    assert b"54.123456" not in served
+    assert snapshot.revision.encode() not in served
+    with (
+        Image.open(BytesIO(served)) as public_image,
+        Image.open(runtime.display_snapshot_path) as private_image,
+    ):
+        assert public_image.info == {}
+        assert '"metadata"' not in private_image.info["photoframe_photo"]
+        assert public_image.tobytes() == private_image.tobytes()
+
+    started = runtime.render_service.start(
+        "tall", simulate=True, on_complete=runtime.record_display_snapshot
+    ).started_at
+    assert started is not None
+    runtime.renderer.update(runtime.repository.load().device, started + timedelta(seconds=30))
+    latest = runtime.displayed_snapshot()
+    assert latest is not None and latest.photo.id == "tall"
+    assert latest.revision != snapshot.revision
+    assert latest.photo.metadata is None
+    assert runtime.repository.load().refresh_status.display_snapshot_metadata is None
+    assert runtime.displayed_snapshot_png(snapshot.revision) is None
+    assert runtime.displayed_snapshot_png(latest.revision) is not None
+
+
+def test_legacy_snapshot_remains_readable_and_its_png_text_is_private(tmp_path):
+    _app, _client, runtime = frame(tmp_path)
+    revision = "a" * 32
+    text = PngInfo()
+    text.add_text("photoframe_token", revision)
+    text.add_text(
+        "photoframe_photo",
+        '{"id":"old","filename":"old.jpg","width":2,"height":2,'
+        '"metadata":{"latitude":54.123456,"longitude":-1.987654}}',
+    )
+    buffer = BytesIO()
+    with Image.new("RGB", (2, 2), "blue") as image:
+        image.save(buffer, "PNG", pnginfo=text)
+    atomic_write(runtime.display_snapshot_path, buffer.getvalue(), mode=0o600)
+    runtime.repository.update(
+        lambda saved: setattr(saved.refresh_status, "display_snapshot_token", revision)
+    )
+
+    snapshot = runtime.displayed_snapshot()
+    assert snapshot is not None and snapshot.photo.id == "old"
+    assert snapshot.photo.metadata is None
+    served = runtime.displayed_snapshot_png(revision)
+    assert served is not None
+    with Image.open(BytesIO(served)) as image:
+        assert image.info == {}
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+
+
+def test_catalog_refresh_preserves_a_snapshot_completed_during_refresh(tmp_path, monkeypatch):
+    _app, _client, runtime = frame(tmp_path)
+    started = runtime.render_service.start(
+        "wide", simulate=True, on_complete=runtime.record_display_snapshot
+    ).started_at
+    assert started is not None
+    completed = started + timedelta(seconds=30)
+
+    def refresh(settings, _now):
+        runtime.renderer.update(settings.device, completed)
+        settings.refresh_status.last_success_at = completed
+        return True
+
+    monkeypatch.setattr(runtime.refresh_coordinator, "run_if_due", refresh)
+    assert runtime.refresh_lifecycle(completed)
+    assert runtime.repository.load().refresh_status.last_success_at == completed
+    snapshot = runtime.displayed_snapshot()
+    assert snapshot is not None and snapshot.photo.id == "wide"
 
 
 def test_preparation_serializes_large_decodes(tmp_path, monkeypatch):
@@ -461,8 +558,6 @@ def test_prepared_web_preview_is_bounded_without_changing_native_render(tmp_path
 
 
 def test_snapshot_write_failure_does_not_undo_successful_render(tmp_path, monkeypatch):
-    from datetime import timedelta
-
     _app, client, runtime = frame(tmp_path)
     client.post("/photo/preview", data={"photo_id": "wide"})
     client.post("/render/start")
