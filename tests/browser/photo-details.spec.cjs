@@ -96,14 +96,15 @@ test('photo details keep location local until the in-app map is requested', asyn
       try {
         await other.goto('/');
         await other.getByRole('button', { name: 'Next photo', exact: true }).click();
-        await expect(other.locator('#frame-status')).toContainText('Forest path.jpg', { timeout: 15_000 });
+        const shownPhoto = other.locator('#frame-status .frame-meta strong').first();
+        await expect(shownPhoto).toHaveText('Forest path.jpg', { timeout: 15_000 });
       } finally {
         await other.close();
       }
       await page.evaluate(() => window.htmx.ajax('GET', '/partials/frame-status', {
         target: '#frame-status', swap: 'outerHTML',
       }));
-      await expect(frame).toContainText('Forest path.jpg');
+      await expect(frame.locator('.frame-meta strong').first()).toHaveText('Forest path.jpg');
       await expect(dialog).toContainText('Northumberland coast.jpg');
       await expect(dialog.locator('.maplibregl-marker')).toBeVisible();
     }
