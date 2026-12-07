@@ -88,7 +88,7 @@
 @layer base {
   html { font-family: var(--font-sans); font-size: 100%; line-height: 1.5; font-weight: 400; --card-fs: 1rem; --font-size-min: 1rem; }
   /* Scroll-lock plus scroll-driven gutter detection can alternate the modal width. */
-  :root:has([data-photo-editor-dialog][open]) { scrollbar-gutter: stable; }
+  :root:has([data-photo-editor-dialog][open], #photo-details-dialog[open]) { scrollbar-gutter: stable; }
   body { background: var(--color-base-200); color: var(--color-base-content); font-size: 1rem; line-height: 1.5; }
   button, input, select, textarea { font-family: inherit; }
   strong, b { font-weight: 600; }
@@ -127,6 +127,24 @@
   [data-update-badge][data-tone="warning"], #update-status-badge[data-tone="warning"] { background: var(--color-warning); color: var(--color-warning-content); border-color: var(--color-warning); }
   [data-update-badge][data-tone="error"], #update-status-badge[data-tone="error"] { background: var(--color-error); color: var(--color-error-content); border-color: var(--color-error); }
   #update-status-badge { border-radius: var(--radius-box); padding: .75rem 1rem; }
+  #open-photo-details { min-height: 2.75rem; margin-inline-start: -.625rem; padding-inline: .625rem; }
+  #photo-details-dialog .modal-box { display: flex; flex-direction: column; overflow: hidden; width: min(42rem, calc(100% - 2rem)); max-width: 42rem; max-height: calc(100dvh - 2rem); }
+  #photo-details-dialog .modal-box > div:has([data-photo-details-body]) { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  #photo-details-dialog .modal-action { flex: none; margin-top: 0; padding-block-start: .375rem; border-top: 1px solid var(--color-base-300); }
+  #photo-details-dialog .modal-box button { min-height: 2.75rem; }
+  .photo-details-map { height: clamp(12rem, 42dvh, 23rem); }
+  .photo-details-map .maplibregl-ctrl-group button { width: 2.75rem; height: 2.75rem; }
+}
+
+@media (width < 40rem) {
+  #photo-details-dialog { align-items: end; }
+  #photo-details-dialog .modal-box {
+    width: 100%;
+    max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)));
+    border-radius: var(--radius-box) var(--radius-box) 0 0;
+    padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

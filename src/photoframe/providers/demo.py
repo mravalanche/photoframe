@@ -5,7 +5,7 @@ from typing import ClassVar
 
 from PIL import Image
 
-from ..models import Album, Photo
+from ..models import Album, Photo, PhotoMetadata
 
 
 class DemoProvider:
@@ -29,6 +29,14 @@ class DemoProvider:
                 width=1600,
                 height=1000,
                 taken_at=base,
+                metadata=PhotoMetadata(
+                    photo_date=base.date(),
+                    photo_time=base.time(),
+                    camera="Demo camera",
+                    place="Bamburgh, Northumberland, United Kingdom",
+                    latitude=55.6085,
+                    longitude=-1.7099,
+                ),
             ),
             Photo(
                 id="forest",
@@ -36,6 +44,7 @@ class DemoProvider:
                 width=1600,
                 height=1000,
                 taken_at=base + timedelta(days=1),
+                metadata=PhotoMetadata(photo_date=(base + timedelta(days=1)).date()),
             ),
             Photo(
                 id="dunes",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets as secure_random
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -36,6 +37,53 @@ from ..updater.maintenance import MaintenanceError, MaintenanceGate
 from .album_load import AlbumLoad, AlbumLoadCancelled
 
 
+@dataclass(frozen=True)
+class DisplaySnapshot:
+    revision: str
+    photo: Photo
+
+
+@dataclass(frozen=True)
+class _PreparedDisplay:
+    image: Image.Image
+    photo: Photo | None
+    scope: str
+
+
+def _public_png(source: bytes) -> bytes | None:
+    # Copy only chunks needed for pixels. This also strips metadata from snapshots
+    # written by older versions, without decoding or re-encoding the displayed image.
+    signature = b"\x89PNG\r\n\x1a\n"
+    output = bytearray(signature)
+    start = len(signature)
+    while start + 12 <= len(source):
+        size = int.from_bytes(source[start : start + 4], "big")
+        end = start + 12 + size
+        if end > len(source):
+            return None
+        kind = source[start + 4 : start + 8]
+        if kind in (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"):
+            output.extend(source[start:end])
+        if kind == b"IEND":
+            return bytes(output)
+        start = end
+    return None
+
+
+def _load_display_snapshot(image: Image.Image, settings: AppSettings) -> DisplaySnapshot | None:
+    revision = settings.refresh_status.display_snapshot_token
+    scope = image.info.get("photoframe_scope")
+    if (
+        not revision
+        or image.info.get("photoframe_token") != revision
+        or (scope is not None and scope != settings.frame.photo_scope)
+    ):
+        return None
+    photo = Photo.model_validate_json(image.info["photoframe_photo"])
+    photo.metadata = settings.refresh_status.display_snapshot_metadata if scope else None
+    return DisplaySnapshot(revision, photo)
+
+
 class Runtime:
     def __init__(
         self,
@@ -55,7 +103,7 @@ class Runtime:
         self._loaded = False
         self.selected_preview_id: str | None = None
         self._preserved_display_photo: Photo | None = None
-        self._prepared_image: Image.Image | None = None
+        self._prepared_display: _PreparedDisplay | None = None
         self.renderer = MockRenderCoordinator()
         self.display: InkyDisplay | None = None
         self.cache = PhotoCache(settings.data_dir, self.repository.load().refresh.cache_max_bytes)
@@ -97,37 +145,63 @@ class Runtime:
     @property
     def prepared_image(self) -> Image.Image | None:
         with self._runtime_lock:
-            return self._prepared_image
+            return self._prepared_display.image if self._prepared_display else None
 
     @property
     def display_snapshot_path(self) -> Path:
         return self.repository.data_dir / "displayed-photo.png"
 
-    def displayed_snapshot_photo(self) -> Photo | None:
+    def displayed_snapshot(self, settings: AppSettings | None = None) -> DisplaySnapshot | None:
+        settings = settings if settings is not None else self.repository.load()
+        if not settings.refresh_status.display_snapshot_token:
+            return None
         try:
-            token = self.repository.load().refresh_status.display_snapshot_token
-            if not token:
-                return None
-            with Image.open(self.display_snapshot_path) as image:
-                if image.info.get("photoframe_token") != token:
+            with Image.open(self.display_snapshot_path, formats=("PNG",)) as image:
+                return _load_display_snapshot(image, settings)
+        except (OSError, KeyError, ValueError, Image.DecompressionBombError):
+            return None
+
+    def displayed_snapshot_photo(self) -> Photo | None:
+        snapshot = self.displayed_snapshot()
+        return snapshot.photo if snapshot else None
+
+    def displayed_snapshot_png(self, revision: str | None = None) -> bytes | None:
+        settings = self.repository.load()
+        expected = settings.refresh_status.display_snapshot_token
+        if not expected or (revision is not None and revision != expected):
+            return None
+        try:
+            # Validate and send pixels from one open inode even if a new render
+            # atomically replaces the path during this request.
+            with (
+                self.display_snapshot_path.open("rb") as source,
+                Image.open(source, formats=("PNG",)) as image,
+            ):
+                if _load_display_snapshot(image, settings) is None:
                     return None
-                return Photo.model_validate_json(image.info["photoframe_photo"])
-        except (OSError, KeyError, ValueError):
+                source.seek(0)
+                return _public_png(source.read())
+        except (OSError, KeyError, ValueError, Image.DecompressionBombError):
             return None
 
     def record_display_snapshot(self, photo_id: str) -> None:
         """Promote only completed output; draft or failed preparations never replace it."""
         with self._runtime_lock:
-            photo = self.photo(photo_id)
-            if self._prepared_image is None or photo is None:
+            prepared = self._prepared_display
+            if not prepared or not prepared.photo or prepared.photo.id != photo_id:
                 return
-            preview = self._prepared_image.copy()
+            preview = prepared.image.copy()
         token = secure_random.token_hex(16)
         try:
             preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            preview.info.clear()
             metadata = PngInfo()
             metadata.add_text("photoframe_token", token)
-            metadata.add_text("photoframe_photo", photo.model_dump_json())
+            metadata.add_text("photoframe_scope", prepared.scope)
+            # Installations that roll back still serve the on-disk PNG verbatim.
+            metadata.add_text(
+                "photoframe_photo", prepared.photo.model_dump_json(exclude={"metadata"})
+            )
             output = BytesIO()
             preview.save(output, "PNG", pnginfo=metadata)
             atomic_write(self.display_snapshot_path, output.getvalue(), mode=0o600)
@@ -135,9 +209,14 @@ class Runtime:
             token = None
         finally:
             preview.close()
-        self.repository.update(
-            lambda saved: setattr(saved.refresh_status, "display_snapshot_token", token)
-        )
+
+        details = prepared.photo.metadata if token else None
+
+        def save_snapshot(saved: AppSettings) -> None:
+            saved.refresh_status.display_snapshot_token = token
+            saved.refresh_status.display_snapshot_metadata = details
+
+        self.repository.update(save_snapshot)
 
     def has_display(self) -> bool:
         with self._runtime_lock:
@@ -275,7 +354,7 @@ class Runtime:
             self.photos = []
             self.selected_preview_id = None
             self._preserved_display_photo = None
-            self._prepared_image = None
+            self._prepared_display = None
             self._loaded = False
             self.renderer.reset(forget_display=True)
         with suppress(FileNotFoundError):
@@ -467,6 +546,9 @@ class Runtime:
                 max(1, round(target_size[0] * scale)),
                 max(1, round(target_size[1] * scale)),
             )
+        photo = self.photo(photo_id) if not preview else None
+        if photo is not None:
+            photo = photo.model_copy(deep=True)
         try:
             source = self.render_source(photo_id)
             preference = framing or settings.frame.preference(photo_id)
@@ -478,7 +560,9 @@ class Runtime:
             raise
         if not preview:
             with self._runtime_lock:
-                self._prepared_image = prepared
+                self._prepared_display = _PreparedDisplay(
+                    prepared, photo, settings.frame.photo_scope
+                )
         return prepared
 
     def cache_photo(self, photo_id: str) -> bytes:
@@ -519,7 +603,7 @@ class Runtime:
             self.photos = []
             self.selected_preview_id = None
             self._preserved_display_photo = None
-            self._prepared_image = None
+            self._prepared_display = None
             self._loaded = False
             self._startup_catalog_restore_pending = True
             self.display = None
@@ -576,10 +660,21 @@ class Runtime:
             if attempted:
                 if not settings.refresh_status.last_error:
                     self.diagnostics.record("catalog.refreshed")
-                refreshed_status = settings.refresh_status.model_copy(deep=True)
-                self.repository.update(
-                    lambda saved: setattr(saved, "refresh_status", refreshed_status)
-                )
+                refreshed = settings.refresh_status
+
+                def save_refresh(saved: AppSettings) -> None:
+                    # A manual or physical render may have completed while the
+                    # catalog was loading. Keep its snapshot and render status.
+                    status = saved.refresh_status
+                    status.last_attempt_at = refreshed.last_attempt_at
+                    status.last_success_at = refreshed.last_success_at
+                    status.next_attempt_at = refreshed.next_attempt_at
+                    status.consecutive_failures = refreshed.consecutive_failures
+                    status.last_error = refreshed.last_error
+                    status.cached_photo_count = refreshed.cached_photo_count
+                    status.cached_bytes = refreshed.cached_bytes
+
+                self.repository.update(save_refresh)
             self._advance_scheduled_render(now)
             return attempted
         except AlbumLoadCancelled:

@@ -1,5 +1,5 @@
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -80,6 +80,7 @@ class FrameSettings(BaseModel):
     photo_scope: str = Field(default="", exclude=True)
     photo_preferences: dict[str, dict[str, PhotoPreference]] = Field(default_factory=dict)
     default_framing: PhotoFraming = Field(default_factory=PhotoFraming)
+    show_photo_location: bool = False
 
     def preference(self, photo_id: str) -> PhotoPreference:
         saved = self.photo_preferences.get(self.photo_scope, {}).get(photo_id)
@@ -227,6 +228,35 @@ class NetworkSettings(BaseModel):
         return f"{self.protocol.value}://{host}:{self.port}"
 
 
+class PhotoMetadata(BaseModel):
+    photo_date: date | None = None
+    photo_time: time | None = None
+    timezone_label: str | None = None
+    camera: str | None = None
+    place: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def valid_coordinate_pair(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        latitude, longitude = value.get("latitude"), value.get("longitude")
+        if latitude is None and longitude is None:
+            return value
+        if (
+            isinstance(latitude, int | float)
+            and isinstance(longitude, int | float)
+            and not isinstance(latitude, bool)
+            and not isinstance(longitude, bool)
+            and -90 <= latitude <= 90
+            and -180 <= longitude <= 180
+        ):
+            return value
+        return {**value, "latitude": None, "longitude": None}
+
+
 class RefreshStatus(BaseModel):
     """Persisted outcome of the last unattended refresh attempt."""
 
@@ -243,6 +273,7 @@ class RefreshStatus(BaseModel):
     last_attempted_schedule_key: str | None = None
     last_rendered_photo_id: str | None = None
     display_snapshot_token: str | None = None
+    display_snapshot_metadata: PhotoMetadata | None = None
     last_render_error: str | None = None
 
 
@@ -285,6 +316,7 @@ class Photo(BaseModel):
     width: int | None = None
     height: int | None = None
     taken_at: datetime | None = None
+    metadata: PhotoMetadata | None = None
 
     def matches(self, orientation: Orientation) -> bool:
         if not self.width or not self.height or self.width == self.height:

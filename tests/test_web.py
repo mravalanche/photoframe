@@ -14,6 +14,13 @@ RENDER_HEADERS = {"X-Photoframe-Render-Intent": RENDER_INTENT}
 PHOTOS_HEADERS = {"X-Photoframe-View": "photos"}
 
 
+def rendition_image(format: str, size: tuple[int, int]) -> bytes:
+    output = BytesIO()
+    with Image.new("RGB", size, "navy") as image:
+        image.save(output, format=format)
+    return output.getvalue()
+
+
 class FakeProvider:
     def validate_connection(self):
         return "Connected for test"
@@ -182,12 +189,15 @@ class PreviewFallbackProvider(MixedFormatProvider):
 
 
 def test_small_browser_thumbnail_and_larger_frame_preview_are_separate(tmp_path: Path):
+    thumbnail_data = rendition_image("WEBP", (8, 6))
+    preview_data = rendition_image("JPEG", (16, 12))
+
     class RenditionProvider(FakeProvider):
         def thumbnail(self, photo_id: str) -> tuple[bytes, str]:
-            return b"small", "image/webp"
+            return thumbnail_data, "image/webp"
 
         def render_preview(self, photo_id: str) -> tuple[bytes, str]:
-            return b"large", "image/jpeg"
+            return preview_data, "image/jpeg"
 
     app = create_app(tmp_path, lambda _kind: RenditionProvider())
     with TestClient(app, headers={"Origin": "http://testserver"}) as client:
@@ -197,14 +207,20 @@ def test_small_browser_thumbnail_and_larger_frame_preview_are_separate(tmp_path:
         large = client.get("/thumbnail/wide?size=preview")
         unknown = client.get("/thumbnail/not-in-album?size=preview")
 
-    assert (small.content, small.headers["content-type"]) == (b"small", "image/webp")
-    assert (large.content, large.headers["content-type"]) == (b"large", "image/jpeg")
+    assert small.headers["content-type"] == "image/webp"
+    assert large.headers["content-type"] == "image/jpeg"
+    with Image.open(BytesIO(small.content)) as image:
+        assert image.size == (8, 6)
+    with Image.open(BytesIO(large.content)) as image:
+        assert image.size == (16, 12)
     assert small.headers["cache-control"] == "private, max-age=300"
     assert large.headers["cache-control"] == "private, max-age=300"
     assert unknown.status_code == 404
 
 
 def test_undecodable_original_uses_large_preview_for_frame_not_small_thumbnail(tmp_path: Path):
+    thumbnail_data = rendition_image("WEBP", (8, 6))
+
     class FallbackProvider(MixedFormatProvider):
         def __init__(self):
             super().__init__()
@@ -213,7 +229,7 @@ def test_undecodable_original_uses_large_preview_for_frame_not_small_thumbnail(t
 
         def thumbnail(self, photo_id: str) -> tuple[bytes, str]:
             self.small_calls += 1
-            return b"small thumbnail", "image/webp"
+            return thumbnail_data, "image/webp"
 
         def render_preview(self, photo_id: str) -> tuple[bytes, str]:
             self.preview_calls += 1
@@ -227,11 +243,36 @@ def test_undecodable_original_uses_large_preview_for_frame_not_small_thumbnail(t
         small = client.get("/thumbnail/heic")
         source = app.state.runtime.render_source("heic")
 
-    assert small.content == b"small thumbnail"
+    with Image.open(BytesIO(small.content)) as image:
+        assert image.size == (8, 6)
     assert provider.small_calls == 1
     assert provider.preview_calls == 1
     with Image.open(BytesIO(source)) as image:
         assert image.size == (1200, 800)
+
+
+def test_provider_renditions_strip_gps_and_keep_exif_orientation(tmp_path: Path):
+    class TaggedProvider(FakeProvider):
+        def thumbnail(self, photo_id: str) -> tuple[bytes, str]:
+            output = BytesIO()
+            exif = Image.Exif()
+            exif[274] = 6
+            exif[34853] = {1: "N", 2: (55.0, 36.0, 30.0), 3: "W", 4: (1.0, 42.0, 0.0)}
+            with Image.new("RGB", (16, 12), "navy") as image:
+                image.save(output, format="JPEG", exif=exif)
+            return output.getvalue() + b"trailing private data", "image/jpeg"
+
+    app = create_app(tmp_path, lambda _kind: TaggedProvider())
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+        client.post("/connection", data={"server_url": "https://immich.test", "api_key": "secret"})
+        client.post("/album/select", data={"album_id": "album"})
+        for suffix in ("", "?size=preview"):
+            response = client.get(f"/thumbnail/wide{suffix}")
+            assert response.status_code == 200
+            assert b"trailing private data" not in response.content
+            with Image.open(BytesIO(response.content)) as image:
+                assert image.size == (12, 16)
+                assert not image.getexif()
 
 
 def test_preview_does_not_change_schedule_until_explicit_actions(tmp_path: Path):
@@ -407,7 +448,8 @@ def test_ui_acceptance_contracts_are_present(tmp_path: Path):
     assert 'data-settings-panel="album"' in workspace.text
     assert 'data-settings-panel="default-layout"' in workspace.text
     assert 'data-settings-panel="display"' in workspace.text
-    assert workspace.text.count('name="frame-settings"') == 3
+    assert 'data-settings-panel="photo-information"' in workspace.text
+    assert workspace.text.count('name="frame-settings"') == 4
     assert "setupSettingsAccordion" in page.text
     assert "activeSettingsPanel" in page.text
     assert "/static/tab-identity.js" in page.text

@@ -96,6 +96,34 @@ def test_simultaneous_manual_and_scheduled_start_only_one_refreshes():
     release.set()
 
 
+def test_simulated_render_keeps_its_prepared_value_through_completion():
+    renderer = MockRenderCoordinator()
+    publishing, release = Event(), Event()
+    prepared: list[str] = []
+    service = RenderService(renderer, prepared.append, None)
+
+    def complete(_photo_id: str):
+        publishing.set()
+        assert release.wait(2)
+
+    state = service.start("first", on_complete=complete)
+    assert state.started_at is not None
+    worker = Thread(
+        target=renderer.update,
+        args=(DeviceSettings(), state.started_at + timedelta(seconds=30)),
+    )
+    worker.start()
+    try:
+        assert publishing.wait(1)
+        assert service.start("second").photo_id == "first"
+        assert prepared == ["first"]
+    finally:
+        release.set()
+        worker.join()
+    assert service.start("second").photo_id == "second"
+    assert prepared == ["first", "second"]
+
+
 def test_timeout_persists_failure_then_late_success_reconciles():
     renderer = MockRenderCoordinator()
     release = Event()
