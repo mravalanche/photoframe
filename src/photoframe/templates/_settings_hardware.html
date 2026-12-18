@@ -1,4 +1,5 @@
 {% import "components/actions.html" as actions %}
+{% import "components/feedback.html" as feedback %}
 {% import "components/forms.html" as fields %}
 {% import "components/surfaces.html" as surfaces %}
 {% call surfaces.card('Display configuration', '', 'hardware-title', extra_classes='setting-card hardware-settings') %}
@@ -11,4 +12,18 @@
       {{ fields.input_field('response-timeout', 'render_timeout_seconds', 'Frame response timeout', settings.device.render_timeout_seconds, type='number', help='Maximum seconds to wait for the e-ink busy signal before reporting a failed update.', attrs={'min': '10', 'max': '600'}) }}
       <div class="md:col-span-2">{{ actions.button('Save hardware settings', type='submit') }}</div>
     </form>
+{% endcall %}
+
+{% call surfaces.card('Display buttons', button_status, 'display-buttons-title', extra_classes='setting-card', attrs={'id': 'display-buttons'}) %}
+  <form method="post" action="/hardware/buttons" hx-post="/hardware/buttons" hx-target="#display-buttons" hx-select="#display-buttons" hx-swap="outerHTML" class="grid gap-4 md:grid-cols-2" aria-labelledby="display-buttons-title" aria-describedby="display-buttons-help">
+    <p id="display-buttons-help" class="pf-help text-base-content/70 md:col-span-2">Choose what each physical button (A–D) does when the frame is idle. Button presses leave your schedule unchanged.</p>
+    {% for letter, action in button_assignments|items %}
+      {{ fields.select_field('display-button-' ~ letter, 'button_' ~ letter, 'Button ' ~ letter|upper, button_actions|items, action, required=true) }}
+    {% endfor %}
+    <div class="flex flex-wrap items-center gap-3 md:col-span-2">
+      {{ actions.button('Save button actions', type='submit', id='save-button-actions') }}
+      {% if button_notice %}{{ feedback.alert(button_notice, 'success') }}{% endif %}
+      {% if button_error %}{{ feedback.alert(button_error, 'error') }}{% endif %}
+    </div>
+  </form>
 {% endcall %}

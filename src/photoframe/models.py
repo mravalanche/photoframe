@@ -125,6 +125,22 @@ class FrameSettings(BaseModel):
         return parsed.strftime("%H:%M")
 
 
+class ButtonAction(StrEnum):
+    NEXT = "next"
+    PREVIOUS = "previous"
+    RANDOM = "random"
+    OFF = "off"
+
+
+class ButtonAssignments(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    a: ButtonAction = ButtonAction.NEXT
+    b: ButtonAction = ButtonAction.PREVIOUS
+    c: ButtonAction = ButtonAction.RANDOM
+    d: ButtonAction = ButtonAction.OFF
+
+
 class DeviceSettings(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -134,6 +150,7 @@ class DeviceSettings(BaseModel):
     render_timeout_seconds: Annotated[int, Field(ge=10, le=600)] = 90
     display_width_px: Annotated[int | None, Field(ge=1, le=16_384)] = None
     display_height_px: Annotated[int | None, Field(ge=1, le=16_384)] = None
+    buttons: ButtonAssignments = Field(default_factory=ButtonAssignments)
     display_driver: DisplayDriver = DisplayDriver.AUTO
     # A label selected by the user or returned by Inky. It is informational: Inky
     # itself remains the authority for the connected panel's capabilities.

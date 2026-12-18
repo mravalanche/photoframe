@@ -15,6 +15,7 @@ from time import monotonic
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
+from ..buttons import ButtonListener
 from ..cache import CacheStats, PhotoCache
 from ..diagnostics import DiagnosticLog
 from ..display import InkyDisplay, apply_profile, discover_inky
@@ -106,6 +107,9 @@ class Runtime:
         self._prepared_display: _PreparedDisplay | None = None
         self.renderer = MockRenderCoordinator()
         self.display: InkyDisplay | None = None
+        self._button_handler: Callable[[str], None] | None = None
+        self._buttons: ButtonListener | None = None
+        self._buttons_lock = Lock()
         self.cache = PhotoCache(settings.data_dir, self.repository.load().refresh.cache_max_bytes)
         self.refresh_coordinator = RefreshCoordinator(self, self.diagnostics)
         self._runtime_lock = RLock()
@@ -222,6 +226,34 @@ class Runtime:
         with self._runtime_lock:
             return self.display is not None
 
+    def set_button_handler(self, handler: Callable[[str], None] | None) -> None:
+        with self._buttons_lock:
+            self._button_handler = handler
+            self._sync_buttons()
+
+    def buttons_stopped(self) -> bool:
+        return self._button_handler is None
+
+    def _sync_buttons(self) -> None:
+        if self._buttons:
+            self._buttons.stop()
+            self._buttons = None
+        if self._button_handler and self.display and self.display.profile.supports_buttons:
+            self._buttons = ButtonListener(
+                self.display.profile.button_pins,
+                self._button_handler,
+                lambda exc: self.diagnostics.record("buttons.failed", exc),
+            )
+            self._buttons.start()
+
+    def button_status(self) -> str:
+        listener = self._buttons
+        if listener is None:
+            return "No supported Inky Impression detected. You can still save actions for later."
+        if not listener.running:
+            return "Buttons unavailable. Check GPIO access, then save hardware settings to retry."
+        return "Inky Impression buttons are connected."
+
     def initialise_display(self) -> None:
         """Probe Inky once at boot and retain its reported native capabilities."""
         if self.demo_provider is not None:
@@ -237,6 +269,8 @@ class Runtime:
                 apply_profile(saved.device, profile)
 
         self.repository.update(persist)
+        with self._buttons_lock:
+            self._sync_buttons()
         self.diagnostics.record("display.ready" if display else "display.unavailable")
 
     def provider(self) -> PhotoProvider:
@@ -608,6 +642,8 @@ class Runtime:
             self._startup_catalog_restore_pending = True
             self.display = None
             self.renderer.reset()
+        with self._buttons_lock:
+            self._sync_buttons()
         return failures
 
     def refresh_lifecycle(self, now: datetime | None = None) -> bool:

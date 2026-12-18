@@ -262,6 +262,31 @@ centrally crops it to the panel aspect ratio, and resizes it with Lanczos resamp
 dimensions must be known before rendering. Panel-specific palette conversion remains the display
 driver's responsibility.
 
+### Display buttons
+
+Under **Settings → Display hardware → Display buttons**, assign each physical letter to
+**Next photo** (A by default), **Previous photo** (B), **Random photo** (C) or **Off** (D).
+Save button actions to apply them immediately. Assignments live in `[device.buttons]` in
+`settings.toml`. You can prepare them before connecting the panel.
+
+Next and previous wrap around in the current album or shuffle order. Random skips the current
+photo and leaves the shuffle order intact. Like the web Next photo control, navigation requires
+at least two eligible photos, clears a pending preview and leaves the automatic schedule unchanged.
+Wait for the frame to be idle. Holding a button does not repeat, and presses during a refresh,
+album change or maintenance are discarded.
+
+Photoframe uses the detected Raspberry Pi driver and Pimoroni’s wiring for
+[seven-colour](https://github.com/pimoroni/inky/blob/v2.4.0/examples/7color/buttons.py)
+and [Spectra 6](https://github.com/pimoroni/inky/blob/v2.4.0/examples/spectra6/buttons.py)
+Impressions. UC8159, AC073TC1A, E640 and E673 use BCM GPIO 5, 6, 16 and 24 for A–D.
+EL133UF1 (13.3-inch) uses 25 for C. Other drivers, including pHAT and wHAT, manual
+fallback profiles, demo and simulated displays do not claim button lines.
+
+If the card reports unavailable buttons, check the service account’s GPIO access and whether
+another program owns those pins. Save hardware settings to retry detection. Display rendering
+continues independently. During device soak, check each physical letter, a held press, a press
+while busy and a remapped action after restart. Confirm the next automatic change stays scheduled.
+
 ## Monitoring, refresh, and cache
 
 The unattended worker refreshes the selected catalog, prefetches orientation-eligible originals,

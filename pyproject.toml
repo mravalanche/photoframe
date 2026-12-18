@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 # Install this extra on the Raspberry Pi. Keeping GPIO support optional means
 # normal development hosts and the test suite do not need Pi-specific packages.
-inky = ["inky>=2.0"]
+inky = ["inky>=2.0", "gpiod>=2", "gpiodevice>=0.1.0"]
 
 [project.scripts]
 photoframe = "photoframe.__main__:main"
@@ -74,7 +74,7 @@ known_first_party = ["photoframe"]
 [tool.deptry.per_rule_ignores]
 # Runtime integrations which are intentionally consumed indirectly by FastAPI,
 # ZoneInfo, or the optional dynamic hardware loader.
-DEP002 = ["jinja2", "python-multipart", "tzdata", "inky"]
+DEP002 = ["jinja2", "python-multipart", "tzdata", "inky", "gpiod", "gpiodevice"]
 
 [tool.poe.tasks]
 test = { cmd = "pytest", help = "Run the test suite" }

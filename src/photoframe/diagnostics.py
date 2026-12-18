@@ -22,6 +22,7 @@ EVENTS: dict[str, tuple[str, str]] = {
     "catalog.refreshed": ("info", "Photo catalog refreshed"),
     "catalog.failed": ("error", "Photo catalog refresh failed"),
     "worker.failed": ("error", "Background refresh worker failed; it will try again"),
+    "buttons.failed": ("warning", "Display button input failed. Check GPIO access."),
     "display.ready": ("info", "Physical display detected"),
     "display.unavailable": ("warning", "Physical display unavailable; check hardware settings"),
     "display.completed": ("info", "Frame update completed"),

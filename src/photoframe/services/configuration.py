@@ -17,6 +17,8 @@ from pydantic import HttpUrl
 from ..image_processing import ImageProcessingError
 from ..models import (
     AppSettings,
+    ButtonAction,
+    ButtonAssignments,
     DisplayDriver,
     NetworkSettings,
     Orientation,
@@ -31,6 +33,7 @@ from ..renderer import RenderPhase, RenderState
 from ..selector import active_selection, next_photo, shuffled_photo_ids
 from ..settings import SecretStore, SettingsRepository
 from ..tls import tls_paths
+from ..updater.maintenance import MaintenanceError
 from .album_load import AlbumLoad, AlbumLoadCancelled
 from .runtime import Runtime
 
@@ -614,7 +617,44 @@ class ConfigurationService:
             self.runtime.set_preview(None)
             raise
 
-    def start_next_photo(self, request_id: str, operation_id: str | None = None) -> str:
+    def save_buttons(self, assignments: ButtonAssignments) -> str:
+        self.repository.update(lambda saved: setattr(saved.device, "buttons", assignments))
+        return "Display buttons saved"
+
+    def press_button(self, letter: str) -> None:
+        # Reserve the idle frame only through admission. The renderer then
+        # owns the hardware lock until the blocking panel refresh returns.
+        try:
+            with (
+                self.runtime.maintenance_gate.operation(),
+                self.runtime.interactive_operation(),
+                self.runtime.photo_edit(),
+            ):
+                display = self.runtime.display
+                if not display or not display.profile.supports_buttons:
+                    return
+                buttons = self.repository.load().device.buttons
+                action = buttons.model_dump().get(letter, ButtonAction.OFF)
+                if action != ButtonAction.OFF:
+                    press_id = secure_random.token_hex(16)
+                    self.start_next_photo(
+                        press_id,
+                        operation_id=press_id,
+                        action=action,
+                        cancelled=self.runtime.buttons_stopped,
+                    )
+        except (MaintenanceError, ValueError):
+            # Busy frames and incomplete albums should never queue a later press.
+            return
+
+    def start_next_photo(
+        self,
+        request_id: str,
+        operation_id: str | None = None,
+        *,
+        action: ButtonAction = ButtonAction.NEXT,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> str:
         """Start one manual successor without touching automatic schedule state."""
         if self.runtime.maintenance_gate.maintenance:
             raise ValueError("Photoframe is preparing to restart for an update")
@@ -642,9 +682,11 @@ class ConfigurationService:
             if current_id is None:
                 selection = active_selection(eligible, settings.frame)
                 current_id = selection.photo.id if selection.photo else None
-            candidate = next_photo(eligible, settings.frame, current_id)
+            candidate = next_photo(eligible, settings.frame, current_id, action=action)
             if candidate is None:
                 raise ValueError("Next photo needs at least two distinct eligible photos")
+            if cancelled and cancelled():
+                raise ValueError("Display buttons stopped during photo selection")
             cleared_preview = self.runtime.preview_id() is not None
             self.runtime.set_preview(None)
 
