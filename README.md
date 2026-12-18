@@ -74,6 +74,12 @@ at startup when possible.
 Changing the Immich server requires a new API key. Changing either the server or key clears the
 selected album, hidden-photo choices and local photo cache so another account cannot reuse them.
 
+On a supported Inky Impression, press **A** for the next photo, **B** for the previous
+photo or **C** for a random photo. **D** starts off. Change any assignment in
+**Settings → Display hardware → Display buttons**. Presses while the frame is busy
+are ignored. [Display button support](PROJECT.md#display-buttons) covers compatible
+panels and troubleshooting.
+
 Frame updates and album preparation appear in a pinned activity bar, including the initial
 library load and **Refresh photos & thumbnails**. The bar shows the current phase and the number
 of matching photos prepared for the frame, downloading and checking images as needed.

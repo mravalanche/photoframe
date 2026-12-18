@@ -19,7 +19,14 @@ from fastapi.templating import Jinja2Templates
 from .. import __version__
 from ..image_processing import ImageProcessingError
 from ..lifecycle import RefreshWorker, health_payload
-from ..models import NetworkAccess, PhotoFraming, PhotoOrder, ScheduleMode
+from ..models import (
+    ButtonAction,
+    ButtonAssignments,
+    NetworkAccess,
+    PhotoFraming,
+    PhotoOrder,
+    ScheduleMode,
+)
 from ..providers import ConfiguredProviderResolver, DemoProvider, ProviderError, ProviderResolver
 from ..renderer import RenderPhase
 from ..schedule import next_occurrence
@@ -222,10 +229,12 @@ def create_app(
     @app.on_event("startup")
     def start_refresh_worker() -> None:
         runtime.diagnostics.record("app.started")
+        runtime.set_button_handler(configuration.press_button)
         worker.start()
 
     @app.on_event("shutdown")
     def stop_refresh_worker() -> None:
+        runtime.set_button_handler(None)
         worker.stop()
         runtime.diagnostics.record("app.stopped")
 
@@ -441,13 +450,26 @@ def create_app(
         request: Request, notice: str | None = None, error: str | None = None
     ) -> HTMLResponse:
         section = request.headers.get("x-settings-section") or request.query_params.get("section")
+        button_post = request.url.path == "/hardware/buttons"
+        if button_post:
+            section = "hardware"
         view = requested_view(request)
         if section in {"provider", "hardware", "advanced"}:
             settings = repository.load()
             context = {
                 "settings": settings,
-                "notice": notice,
-                "error": error,
+                "notice": None if button_post else notice,
+                "error": None if button_post else error,
+                "button_status": runtime.button_status(),
+                "button_assignments": settings.device.buttons.model_dump(mode="json"),
+                "button_actions": {
+                    ButtonAction.NEXT: "Next photo",
+                    ButtonAction.PREVIOUS: "Previous photo",
+                    ButtonAction.RANDOM: "Random photo",
+                    ButtonAction.OFF: "Off",
+                },
+                "button_notice": notice if button_post else None,
+                "button_error": error if button_post else None,
                 "credential_saved": secrets.exists(),
                 "demo_mode": is_demo,
                 "network_address": settings.network.display_address,
@@ -625,6 +647,18 @@ def create_app(
             return workspace(request, notice=notice)
         except (ProviderError, ValueError, RuntimeError) as exc:
             return workspace(request, error=str(exc))
+
+    @app.post("/hardware/buttons", response_class=HTMLResponse)
+    async def save_buttons(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            assignments = ButtonAssignments.model_validate(
+                {letter: form.get(f"button_{letter}") for letter in ButtonAssignments.model_fields}
+            )
+        except ValueError:
+            return workspace(request, error="Choose a valid action for every button.")
+        notice = await run_in_threadpool(configuration.save_buttons, assignments)
+        return await run_in_threadpool(workspace, request, notice=notice)
 
     @app.post("/hardware", response_class=HTMLResponse)
     async def save_hardware(request: Request) -> HTMLResponse:

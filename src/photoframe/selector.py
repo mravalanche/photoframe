@@ -1,9 +1,10 @@
 import hashlib
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from .models import ActiveSelection, FrameSettings, Photo, PhotoOrder
+from .models import ActiveSelection, ButtonAction, FrameSettings, Photo, PhotoOrder
 
 
 @dataclass(frozen=True)
@@ -87,15 +88,24 @@ def active_selection(
 
 
 def next_photo(
-    photos: list[Photo], frame: FrameSettings, current_photo_id: str | None
+    photos: list[Photo],
+    frame: FrameSettings,
+    current_photo_id: str | None,
+    *,
+    action: ButtonAction = ButtonAction.NEXT,
 ) -> Photo | None:
-    """Choose one distinct successor using the configured stable ordering."""
+    """Navigate the stable deck without changing it or the automatic schedule."""
     eligible = eligible_photos(photos, frame)
     if frame.photo_order == PhotoOrder.SHUFFLE:
         by_id = {photo.id: photo for photo in eligible}
         eligible = [by_id[photo_id] for photo_id in shuffled_photo_ids(eligible, frame)]
-    if len(eligible) < 2:
+    if action == ButtonAction.OFF or len(eligible) < 2:
         return None
+    if action == ButtonAction.PREVIOUS:
+        eligible.reverse()
+    if action == ButtonAction.RANDOM:
+        alternatives = [photo for photo in eligible if photo.id != current_photo_id]
+        return secrets.choice(alternatives) if alternatives else None
     current_index = next(
         (index for index, photo in enumerate(eligible) if photo.id == current_photo_id), -1
     )

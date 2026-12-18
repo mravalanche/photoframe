@@ -1039,6 +1039,8 @@ dependencies = [
 
 [package.optional-dependencies]
 inky = [
+    { name = "gpiod" },
+    { name = "gpiodevice" },
     { name = "inky" },
 ]
 
@@ -1060,6 +1062,8 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=44.0" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "gpiod", marker = "extra == 'inky'", specifier = ">=2" },
+    { name = "gpiodevice", marker = "extra == 'inky'", specifier = ">=0.1.0" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "inky", marker = "extra == 'inky'", specifier = ">=2.0" },
     { name = "jinja2", specifier = ">=3.1" },
