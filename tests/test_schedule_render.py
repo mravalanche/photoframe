@@ -322,3 +322,35 @@ def test_synchronous_schedule_start_failure_is_attempted_once_across_restart(tmp
     restarted.refresh_lifecycle(anchor + timedelta(seconds=30))
     assert restarted_start_calls == 0
     assert repository.load().refresh_status.last_attempted_schedule_key == attempted
+
+
+def test_hold_keeps_refreshing_and_never_replays_suppressed_slots_after_restart(tmp_path: Path):
+    from photoframe.models import PhotoHold
+
+    anchor = datetime(2026, 1, 1, tzinfo=UTC)
+    repository = configured_repository(tmp_path, anchor)
+    settings = repository.load()
+    settings.refresh_status.last_rendered_photo_id = "forest"
+    settings.refresh_status.next_attempt_at = anchor
+    settings.refresh_status.photo_hold = PhotoHold(
+        started_at=anchor, resume_at=anchor + timedelta(seconds=75)
+    )
+    repository.save(settings)
+    runtime = new_runtime(repository)
+    assert runtime.refresh_lifecycle(anchor + timedelta(seconds=60))
+    refreshed = repository.load().refresh_status
+    assert refreshed.last_success_at == anchor + timedelta(seconds=60)
+    assert refreshed.last_attempted_schedule_key is None
+    assert refreshed.last_rendered_photo_id == "forest"
+    assert runtime.renderer.snapshot().photo_id is None
+
+    restarted = new_runtime(repository)
+    restarted.refresh_lifecycle(anchor + timedelta(seconds=75))
+    assert restarted.renderer.snapshot().photo_id is None
+    assert repository.load().refresh_status.last_attempted_schedule_key is None
+    restarted.refresh_lifecycle(anchor + timedelta(seconds=90))
+    wait_for_display(restarted)
+    after = repository.load()
+    assert after.refresh_status.last_completed_schedule_slot == 3
+    assert after.frame.schedule_anchor == anchor
+    assert after.refresh_status.last_rendered_photo_id not in {"forest", None}

@@ -74,6 +74,12 @@ at startup when possible.
 Changing the Immich server requires a new API key. Changing either the server or key clears the
 selected album, hidden-photo choices and local photo cache so another account cannot reuse them.
 
+On **Frame**, choose **Keep this photo** to pause automatic changes for 1, 6 or 24 hours,
+until a date and time in the frame’s timezone, or until you choose **Resume rotation**.
+The pause survives restarts. **Next photo**, **Show now** and the display buttons replace
+the photo without ending the pause. When rotation resumes, the frame waits for its next
+scheduled change and skips missed updates.
+
 On a supported Inky Impression, press **A** for the next photo, **B** for the previous
 photo or **C** for a random photo. **D** starts off. Change any assignment in
 **Settings → Display hardware → Display buttons**. Presses while the frame is busy

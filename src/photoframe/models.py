@@ -4,7 +4,15 @@ from enum import StrEnum
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    field_validator,
+    model_validator,
+)
 
 
 class Orientation(StrEnum):
@@ -274,6 +282,14 @@ class PhotoMetadata(BaseModel):
         return {**value, "latitude": None, "longitude": None}
 
 
+class PhotoHold(BaseModel):
+    started_at: AwareDatetime
+    resume_at: AwareDatetime | None = None
+
+    def active(self, at: datetime) -> bool:
+        return self.resume_at is None or at < self.resume_at
+
+
 class RefreshStatus(BaseModel):
     """Persisted outcome of the last unattended refresh attempt."""
 
@@ -289,6 +305,7 @@ class RefreshStatus(BaseModel):
     last_completed_schedule_key: str | None = None
     last_attempted_schedule_key: str | None = None
     last_rendered_photo_id: str | None = None
+    photo_hold: PhotoHold | None = None
     display_snapshot_token: str | None = None
     display_snapshot_metadata: PhotoMetadata | None = None
     last_render_error: str | None = None
