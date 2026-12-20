@@ -2,6 +2,7 @@ import os
 import secrets as secure_random
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from html import escape
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -20,6 +21,7 @@ from .. import __version__
 from ..image_processing import ImageProcessingError
 from ..lifecycle import RefreshWorker, health_payload
 from ..models import (
+    AppSettings,
     ButtonAction,
     ButtonAssignments,
     NetworkAccess,
@@ -75,6 +77,17 @@ def schedule_label(target: datetime | None, timezone: str, now: datetime | None 
         date_format = "%a %#d %b · %H:%M" if os.name == "nt" else "%a %-d %b · %H:%M"
         prefix = local_target.strftime(date_format)
     return f"{prefix} · {relative}"
+
+
+def rotation_label(settings: AppSettings, due_at: datetime, now: datetime) -> str:
+    label = schedule_label(due_at, settings.device.timezone, now)
+    hold = settings.refresh_status.photo_hold
+    if hold and hold.active(now):
+        if hold.resume_at is None:
+            return "Paused until you resume"
+        if due_at < hold.resume_at:
+            return f"Paused · skipping {label}"
+    return label
 
 
 def photo_layout_label(framing: PhotoFraming) -> str:
@@ -263,6 +276,12 @@ def create_app(
         eligibility = runtime.photo_eligibility(settings.frame, photos)
         eligible = eligibility.eligible
         selection = active_selection(eligible, settings.frame, current)
+        hold = settings.refresh_status.photo_hold
+        active_hold = hold if hold and hold.active(current) else None
+        resume_label = None
+        if active_hold and active_hold.resume_at:
+            local_resume = active_hold.resume_at.astimezone(ZoneInfo(settings.device.timezone))
+            resume_label = local_resume.strftime("%d %b %Y, %H:%M:%S %Z")
         automatic_next = next_occurrence(settings.frame, settings.device.timezone, current)
         selection.next_change_at = automatic_next.due_at
         selected_photo = runtime.photo(runtime.preview_id())
@@ -306,7 +325,8 @@ def create_app(
             displayed_photo.id if displayed_photo else None,
         )
         scheduled_transition_soon = bool(
-            seconds_until_change is not None
+            not active_hold
+            and seconds_until_change is not None
             and seconds_until_change <= 60
             and following_photo
             and (not displayed_photo or following_photo.id != displayed_photo.id)
@@ -370,6 +390,10 @@ def create_app(
             "unsupported_count": eligibility.unsupported,
             "selection": selection,
             "displayed_photo": displayed_photo,
+            "active_hold": active_hold,
+            "resume_label": resume_label,
+            "hold_revision": settings.refresh_status.display_snapshot_token
+            or settings.refresh_status.last_rendered_photo_id,
             "display_snapshot_available": display_snapshot is not None,
             "displayed_revision": display_snapshot.revision if display_snapshot else None,
             "displayed_date_label": photo_date_label(
@@ -399,9 +423,7 @@ def create_app(
             "next_request_id": secure_random.token_urlsafe(18),
             "render_phases": phases,
             "RenderPhase": RenderPhase,
-            "next_change": schedule_label(
-                selection.next_change_at, settings.device.timezone, current
-            ),
+            "next_change": rotation_label(settings, automatic_next.due_at, current),
             "schedule_summary": (
                 f"Every {rotation_interval_label(settings.frame.rotation_seconds)}"
                 if settings.frame.schedule_mode == ScheduleMode.INTERVAL
@@ -506,13 +528,14 @@ def create_app(
     def index(request: Request) -> HTMLResponse:
         settings = repository.load()
         view = "photos" if request.url.path == "/photos" else "frame"
-        occurrence = next_occurrence(settings.frame, settings.device.timezone, datetime.now(UTC))
+        current = datetime.now(UTC)
+        occurrence = next_occurrence(settings.frame, settings.device.timezone, current)
         return templates.TemplateResponse(
             request,
             "index.html",
             {
                 "initial_settings": settings,
-                "initial_next_change": schedule_label(occurrence.due_at, settings.device.timezone),
+                "initial_next_change": rotation_label(settings, occurrence.due_at, current),
                 "view": view,
                 "version": __version__,
             },
@@ -581,14 +604,51 @@ def create_app(
             },
         )
 
-    @app.get("/partials/frame-status", response_class=HTMLResponse)
-    def frame_status_partial(request: Request) -> HTMLResponse:
+    def frame_status(request: Request, *, hold_error: str | None = None) -> HTMLResponse:
+        context = workspace_context(request)
+        context["hold_error"] = hold_error
         return templates.TemplateResponse(
             request,
             "_frame_status.html",
-            workspace_context(request),
+            context,
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/partials/frame-status", response_class=HTMLResponse)
+    def frame_status_partial(request: Request) -> HTMLResponse:
+        return frame_status(request)
+
+    @app.post("/photo/hold", response_class=HTMLResponse)
+    async def hold_photo(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            await run_in_threadpool(
+                configuration.hold_photo,
+                str(form.get("revision", "")),
+                str(form.get("duration", "")),
+                str(form.get("resume_at", "")),
+                str(form.get("timezone", "")),
+            )
+        except ValueError as exc:
+            return HTMLResponse(
+                escape(str(exc)),
+                headers={"HX-Retarget": "#photo-hold-error", "HX-Reswap": "innerHTML"},
+            )
+        response = await run_in_threadpool(frame_status, request)
+        response.headers["HX-Trigger-After-Settle"] = "photoHoldChanged"
+        return response
+
+    @app.post("/photo/resume", response_class=HTMLResponse)
+    async def resume_rotation(request: Request) -> HTMLResponse:
+        form = await request.form()
+        error = None
+        try:
+            await run_in_threadpool(configuration.resume_rotation, str(form.get("started_at", "")))
+        except ValueError as exc:
+            error = str(exc)
+        response = await run_in_threadpool(frame_status, request, hold_error=error)
+        response.headers["HX-Trigger-After-Settle"] = "photoHoldChanged"
+        return response
 
     @app.get("/partials/photo-details", response_class=HTMLResponse)
     def photo_details(request: Request, revision: str) -> HTMLResponse:
@@ -914,8 +974,9 @@ def create_app(
             frame.daily_time = str(form.get("daily_time", "03:00"))
             frame.weekly_day = int(str(form.get("weekly_day", "0")))
             frame.weekly_time = str(form.get("weekly_time", "03:00"))
-            occurrence = next_occurrence(frame, settings.device.timezone, datetime.now(UTC))
-            return HTMLResponse(schedule_label(occurrence.due_at, settings.device.timezone))
+            current = datetime.now(UTC)
+            occurrence = next_occurrence(frame, settings.device.timezone, current)
+            return HTMLResponse(rotation_label(settings, occurrence.due_at, current))
         except (TypeError, ValueError):
             return HTMLResponse("Check the schedule values.", status_code=422)
 

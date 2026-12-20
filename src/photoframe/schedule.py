@@ -34,6 +34,35 @@ def _resolve_wall_time(day: date, value: str, zone: ZoneInfo) -> datetime:
     raise ValueError("No valid local schedule time was found within three hours")
 
 
+def hold_deadline(duration: str, local_time: str, timezone: str, now: datetime) -> datetime | None:
+    """Return an absolute deadline. Never guess which local instant a user meant."""
+    hours = {"1h": 1, "6h": 6, "24h": 24}
+    if duration == "manual":
+        return None
+    if duration in hours:
+        return now + timedelta(hours=hours[duration])
+    if duration != "custom":
+        raise ValueError("Choose how long to keep this photo.")
+    zone = ZoneInfo(timezone)
+    try:
+        wall = datetime.strptime(local_time, "%Y-%m-%dT%H:%M")
+        possible = set()
+        for fold in (0, 1):
+            instant = wall.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+            if instant.astimezone(zone).replace(tzinfo=None) == wall:
+                possible.add(instant)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("Enter a valid local date and time.") from exc
+    if len(possible) != 1:
+        raise ValueError(
+            "That time is skipped or repeated when clocks change. Choose another time."
+        )
+    deadline = possible.pop()
+    if deadline <= now:
+        raise ValueError("Choose a resume time in the future.")
+    return deadline
+
+
 def _calendar_day(frame: FrameSettings, local_day: date, direction: int) -> date:
     if frame.schedule_mode == ScheduleMode.DAILY:
         return local_day

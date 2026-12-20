@@ -430,10 +430,11 @@ entries are proposals, separate from engineering and release-readiness work.
   editing and automatic face detection remain separate future possibilities.
 - [x] **2. Hide from this frame.** Hidden photos are excluded from rotation without changing
   Immich. Undo and a hidden-photo list allow restoration, and choices persist across restarts.
-- [ ] **3. Keep this photo.** Hold the last successfully displayed photo until a chosen time or
-  manual resume, with the exact local resume time visible. Persist through restart, continue
-  library refreshes, and resume without replaying missed updates. Make the effect of manually
-  showing another photo during a hold explicit.
+- [x] **3. Keep this photo.** Pause automatic display changes from Frame for 1, 6 or 24 hours,
+  until a chosen local date and time, or until manual resume. The frame shows the local deadline
+  and rejects skipped or repeated clock times. A manual display change replaces the held photo
+  while preserving the pause. Library refreshes continue across restarts. The persisted resume
+  time excludes missed changes from catch-up without moving the schedule anchor.
 - [ ] **4. Recently displayed.** Keep a bounded history of successfully displayed photos with
   **Show again**. Do not record previews or failed renders as displayed photos.
 - [ ] **5. Memories from past years.** Offer photos from around this date in previous years,

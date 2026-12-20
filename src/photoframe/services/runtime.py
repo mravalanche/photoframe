@@ -755,9 +755,15 @@ class Runtime:
         _albums, photos = self.catalog_snapshot()
         if self.renderer.snapshot().active or self.renderer.hardware_busy or not photos:
             return
+        # Keep the deadline after resume so the catch-up window cannot replay
+        # a slot skipped while pinned, including after a restart.
+        hold = settings.refresh_status.photo_hold
+        if hold and hold.active(current):
+            return
         occurrence = catch_up_occurrence(settings.frame, settings.device.timezone, current)
         if (
             occurrence is None
+            or (hold and hold.resume_at and occurrence.due_at < hold.resume_at)
             or settings.refresh_status.last_attempted_schedule_key == occurrence.key
         ):
             return

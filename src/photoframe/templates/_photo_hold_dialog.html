@@ -1,0 +1,17 @@
+{% import "components/actions.html" as actions %}
+{% import "components/forms.html" as forms %}
+{% import "components/dialog.html" as dialogs %}
+{% call dialogs.dialog('photo-hold-dialog', 'Keep this photo', 'Pause automatic changes. The frame will skip missed updates and wait for the next scheduled change after the pause.') %}
+  <form method="post" action="/photo/hold" hx-post="/photo/hold" hx-target="#frame-status" hx-swap="outerHTML" hx-sync="#frame-status:replace" hx-disabled-elt="find button" class="grid gap-3">
+    <input type="hidden" name="revision">
+    <input type="hidden" name="timezone">
+    {{ forms.select_field('photo-hold-duration', 'duration', 'Keep for', [('1h', '1 hour'), ('6h', '6 hours'), ('24h', '24 hours'), ('custom', 'Until a date and time'), ('manual', 'Until I resume')], '1h') }}
+    <div id="photo-hold-custom" hidden>
+      {{ forms.input_field('photo-hold-until', 'resume_at', 'Resume at', type='datetime-local', disabled=true, attrs={'aria-describedby': 'photo-hold-zone'}) }}
+      <p id="photo-hold-zone" class="pf-help mt-1 text-base-content/70"></p>
+    </div>
+    <p class="pf-help text-base-content/75">You can still show another photo from the web or with the display buttons. The new photo stays on the frame for the rest of the pause.</p>
+    <p id="photo-hold-error" class="pf-help text-error-content bg-error rounded-field empty:hidden p-3" role="alert"></p>
+    {{ actions.button('Keep photo', type='submit') }}
+  </form>
+{% endcall %}

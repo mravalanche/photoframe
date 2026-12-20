@@ -23,6 +23,7 @@ from ..models import (
     NetworkSettings,
     Orientation,
     PhotoFraming,
+    PhotoHold,
     PhotoOrder,
     PhotoPreference,
     ProviderKind,
@@ -30,6 +31,7 @@ from ..models import (
     ScheduleMode,
 )
 from ..renderer import RenderPhase, RenderState
+from ..schedule import hold_deadline
 from ..selector import active_selection, next_photo, shuffled_photo_ids
 from ..settings import SecretStore, SettingsRepository
 from ..tls import tls_paths
@@ -295,7 +297,10 @@ class ConfigurationService:
 
         previous = self.repository.load()
         rendered_before = (
-            self.runtime.photo(self.runtime.renderer.rendered_photo_id())
+            self.runtime.photo(
+                self.runtime.renderer.rendered_photo_id()
+                or previous.refresh_status.last_rendered_photo_id
+            )
             or self.runtime.preserved_display_photo()
         )
         eligible_before = self.runtime.photo_eligibility(
@@ -616,6 +621,39 @@ class ConfigurationService:
         except ImageProcessingError:
             self.runtime.set_preview(None)
             raise
+
+    def hold_photo(self, revision: str, duration: str, local_time: str, timezone: str) -> None:
+        def save(settings: AppSettings) -> None:
+            status = settings.refresh_status
+            now = datetime.now(UTC)
+            if not status.last_rendered_photo_id:
+                raise ValueError("Show a photo on the frame before keeping it.")
+            if revision != (status.display_snapshot_token or status.last_rendered_photo_id):
+                raise ValueError(
+                    "The frame changed. Close this dialog and check the current photo."
+                )
+            if status.photo_hold and status.photo_hold.active(now):
+                raise ValueError("Rotation is already paused.")
+            if timezone != settings.device.timezone:
+                raise ValueError("The frame timezone changed. Close this dialog and try again.")
+            status.photo_hold = PhotoHold(
+                started_at=now,
+                resume_at=hold_deadline(duration, local_time, timezone, now),
+            )
+
+        with self.runtime.photo_edit():
+            self.repository.update(save)
+
+    def resume_rotation(self, started_at: str) -> None:
+        def save(settings: AppSettings) -> None:
+            hold = settings.refresh_status.photo_hold
+            now = datetime.now(UTC)
+            if not hold or not hold.active(now) or hold.started_at.isoformat() != started_at:
+                raise ValueError("The pause already changed. Check the current frame.")
+            hold.resume_at = now
+
+        with self.runtime.photo_edit():
+            self.repository.update(save)
 
     def save_buttons(self, assignments: ButtonAssignments) -> str:
         self.repository.update(lambda saved: setattr(saved.device, "buttons", assignments))

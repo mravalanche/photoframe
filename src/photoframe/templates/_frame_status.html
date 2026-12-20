@@ -3,7 +3,7 @@
 {% set displayed_revision = displayed_revision|default(none) %}
 {% set photo_metadata = displayed_photo.metadata if displayed_photo else none %}
 {% set location_enabled = settings.frame.show_photo_location %}
-<section id="frame-status" class="frame-section card overflow-hidden border border-base-300 bg-base-100 shadow-sm" hx-get="/partials/frame-status" hx-trigger="{{ 'every 1s' if render_state.active or scheduled_transition_soon else 'every 15s' }}" hx-swap="outerHTML" aria-label="Current frame" tabindex="-1" data-display-scope="{{ display_scope|default('') }}" data-show-photo-location="{{ 'true' if location_enabled else 'false' }}">
+<section id="frame-status" class="frame-section card overflow-hidden border border-base-300 bg-base-100 shadow-sm" hx-get="/partials/frame-status" hx-sync="this:drop" hx-trigger="{{ 'every 1s' if render_state.active or scheduled_transition_soon else 'every 15s' }}" hx-swap="outerHTML" aria-label="Current frame" tabindex="-1" data-display-scope="{{ display_scope|default('') }}" data-show-photo-location="{{ 'true' if location_enabled else 'false' }}">
   <div class="frame-meta flex flex-wrap items-start justify-between gap-3 border-b border-base-300 px-4 py-3 sm:px-5">
     <div class="min-w-0 basis-full sm:flex-1">
       <span class="pf-eyebrow text-base-content/60">On frame</span>
@@ -21,8 +21,27 @@
       {% endif %}
       {% if render_state.active and render_state.operation_id and not render_intent_matches %}<small class="global-render-status mt-1 block text-sm text-info-content" role="status">Frame update in progress</small>{% endif %}
     </div>
-    <div class="schedule text-left sm:text-right"><span class="pf-eyebrow text-base-content/60">Next update</span><strong class="mt-1 block text-sm font-semibold">{{ next_change if selection.photo else 'Not scheduled' }}</strong></div>
+    <div class="schedule min-w-0 text-left sm:text-right">
+      {% if active_hold|default(none) %}
+        <div role="status">
+          <span class="pf-eyebrow text-primary">Rotation paused</span>
+          <strong class="mt-1 block text-sm font-semibold">{% if resume_label %}Resumes <time datetime="{{ active_hold.resume_at.isoformat() }}">{{ resume_label }}</time>{% else %}Until you resume{% endif %}</strong>
+        </div>
+        <form method="post" action="/photo/resume" hx-post="/photo/resume" hx-target="#frame-status" hx-swap="outerHTML" hx-sync="#frame-status:replace" hx-disabled-elt="find button" class="mt-2">
+          <input type="hidden" name="started_at" value="{{ active_hold.started_at.isoformat() }}">
+          {{ actions.button('Resume rotation', 'secondary', type='submit', id='photo-hold-action', disabled=render_state.active) }}
+        </form>
+      {% else %}
+        <span class="pf-eyebrow text-base-content/60">Next update</span>
+        <strong class="mt-1 block text-sm font-semibold">{{ next_change if selection.photo else 'Not scheduled' }}</strong>
+        {% if displayed_photo and displayed_photo.id == settings.refresh_status.last_rendered_photo_id and hold_revision|default(none) %}
+          <div class="mt-2">{{ actions.button('Keep this photo', 'secondary', id='photo-hold-action', disabled=render_state.active, attrs={'data-hold-revision': hold_revision, 'data-timezone': settings.device.timezone, 'aria-haspopup': 'dialog', 'aria-controls': 'photo-hold-dialog'}) }}</div>
+        {% endif %}
+      {% endif %}
+    </div>
   </div>
+  <p id="photo-resume-error" class="bg-error px-4 py-2 text-sm text-error-content empty:hidden" role="alert">{{ hold_error|default('', true) }}</p>
+  {% if active_hold|default(none) %}<p class="bg-base-200 px-4 py-2 pf-help text-base-content/75">Next photo, Show now and display buttons change the photo without ending the pause.</p>{% endif %}
   {% if render_state.phase == RenderPhase.IDLE and selected_photo %}
   <div class="flex flex-wrap items-center gap-x-2 border-b border-base-300 px-4 pf-metadata text-base-content/65 sm:px-5" data-frame-transition="manual-preview">
     <span title="A photo is selected in Photos. Choose Show now there to change the frame." data-preview-marker>↗ Preview pending</span>
