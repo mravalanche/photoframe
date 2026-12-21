@@ -1,5 +1,49 @@
 # Changelog
 
+## [2.1.0](https://github.com/mravalanche/photoframe/compare/v2.0.0...v2.1.0) (2026-12-21)
+
+
+### Features
+
+* add persistent diagnostics in advanced settings ([8bfbb8a](https://github.com/mravalanche/photoframe/commit/8bfbb8ab0ca50da7beb8f6f8e94032dc63c9ae6b))
+* **display:** configure Inky Impression photo buttons in Settings ([413bf51](https://github.com/mravalanche/photoframe/commit/413bf51770f861e6972a704379c6502c240e7c42))
+* **display:** configure Inky Impression photo buttons in Settings ([73d559e](https://github.com/mravalanche/photoframe/commit/73d559e096de4862ea008538361a54c2b4aa8eb7))
+* **frame:** keep the displayed photo until a deadline or manual resume ([e5e9c23](https://github.com/mravalanche/photoframe/commit/e5e9c23ecd4d2639619757ce754a7e972d0100cf))
+* **frame:** keep the displayed photo until a deadline or manual resume ([3c65881](https://github.com/mravalanche/photoframe/commit/3c658812c5971152e67b39b22d3f806fb394fa9b))
+* **frame:** show details and maps for displayed photos ([0a08611](https://github.com/mravalanche/photoframe/commit/0a08611fb68e6d81dca26a20c73cbcd65e18a56f))
+* **frame:** show details and maps for displayed photos ([8cc5e0a](https://github.com/mravalanche/photoframe/commit/8cc5e0a0a0da24a12df3b17c0173847843bd9f1d))
+* **photos:** show uncropped thumbnails in a responsive mosaic ([fb0252d](https://github.com/mravalanche/photoframe/commit/fb0252dd1f0e6c6e7a563b5840a614f171103d52))
+* **photos:** show uncropped thumbnails in a responsive mosaic ([3570198](https://github.com/mravalanche/photoframe/commit/35701986585e3cab695e2a95b87011a2d416975c))
+* release the Mosaic gallery, photo pinning and Inky controls ([8d6abc7](https://github.com/mravalanche/photoframe/commit/8d6abc7135ab6f2268ea0c5e960cf64753858eb9))
+* **ui:** add compact photo gallery and quieter preview controls ([b710225](https://github.com/mravalanche/photoframe/commit/b7102251138d7ad3682a5cac2da78a7a756863c6))
+* **ui:** browse photos in a quiet gallery with saved framing ([3038899](https://github.com/mravalanche/photoframe/commit/3038899050a852b69372ee852faa2f02ce30c988))
+
+
+### Bug Fixes
+
+* **ci:** pin supported Ubuntu runner for Playwright ([7f3d969](https://github.com/mravalanche/photoframe/commit/7f3d969ab0bc844865dd6205e5c2b7d5a8f7f0b4))
+* **ci:** pin supported Ubuntu runner for Playwright ([507e68b](https://github.com/mravalanche/photoframe/commit/507e68bb972c88d7ac06ee94ac6f13326b1dca53))
+* isolate standalone demos from hardware and managed updates ([35a44c0](https://github.com/mravalanche/photoframe/commit/35a44c04d60a71e4342d79634d22a4c809499877))
+* **release:** provide Node 22 for ARM64 quality gate ([6d0501e](https://github.com/mravalanche/photoframe/commit/6d0501eda338e56872af23600bac3a99f814a29f))
+* **release:** provide Node 22 for ARM64 quality gate ([f1b4b68](https://github.com/mravalanche/photoframe/commit/f1b4b68c0ecc8fe56d0ad007eee74a45da8bec26))
+* **ui:** refine gallery density and dismissible photo previews ([cc3a982](https://github.com/mravalanche/photoframe/commit/cc3a98260f3ebd6f11f58b58df85947f035f3b6d))
+* **ui:** refresh rebuilt assets and preserve forwarded origins ([0932fd3](https://github.com/mravalanche/photoframe/commit/0932fd331c2a3b9773deed8f1ec155fc7754cf1d))
+* **ui:** restore readable release notes typography ([e4a77aa](https://github.com/mravalanche/photoframe/commit/e4a77aafe5b020fb2a83603d10b3546a0d94f54c))
+* **ui:** restore readable release notes typography ([f9057fd](https://github.com/mravalanche/photoframe/commit/f9057fdf314be877d6df511560e2a8a2577e9243))
+* **ui:** stabilize photo editor width during scroll lock ([bedad35](https://github.com/mravalanche/photoframe/commit/bedad353f3d5e0f0f9722ee70c4fe6d129d59e74))
+* **ui:** streamline photo editor and clear pending previews ([f3cd363](https://github.com/mravalanche/photoframe/commit/f3cd363584291302c5fa7e3067e483b80ff3cf9c))
+
+
+### Documentation
+
+* organize guides and reconcile post-release project status ([69eab14](https://github.com/mravalanche/photoframe/commit/69eab1407fc4f6fd6648bb558186e6b1b7be0c02))
+* plan deferred first-time Wi-Fi setup ([a94c0c3](https://github.com/mravalanche/photoframe/commit/a94c0c3eab6fca95403fbacbbe98eb39e19b8818))
+* plan deferred first-time Wi-Fi setup options ([fa2e618](https://github.com/mravalanche/photoframe/commit/fa2e61892f31082ead12d7079dd96500d11930f8))
+* plan displayed photo metadata and maps ([b010559](https://github.com/mravalanche/photoframe/commit/b01055926fa44dd71f7e87dd33c8baecfdf1bf76))
+* plan displayed photo metadata and maps ([759afd1](https://github.com/mravalanche/photoframe/commit/759afd1d5330642a4035ee0bba32f07fc7c9ffef))
+* record gallery interaction and caption conventions ([4ced1d4](https://github.com/mravalanche/photoframe/commit/4ced1d43bcca22fe22a4b7b004e81c759a6ae685))
+* refresh project status and organize maintenance guidance ([53237a9](https://github.com/mravalanche/photoframe/commit/53237a97c29161b9a3aa6d290d4aec7390781ce9))
+
 ## [2.0.0](https://github.com/mravalanche/photoframe/compare/v1.5.0...v2.0.0) (2026-10-28)
 
 
