@@ -6,24 +6,47 @@ test.describe.configure({ mode: 'serial' });
 test.use({ hasTouch: true });
 
 async function fitsGallery(page) {
-  const layout = await page.locator('#photo-gallery').evaluate(gallery => {
-    const width = document.documentElement.clientWidth;
+  const gallery = page.locator('#photo-gallery .pf-mosaic');
+  await expect(gallery).toHaveAttribute('data-mosaic', 'ready');
+  await expect(page.getByRole('group', {name: 'Framing key'})).toContainText('Fill');
+  await expect(page.getByRole('group', {name: 'Framing key'})).toContainText('Whole');
+  const layout = await gallery.evaluate(gallery => {
+    const box = gallery.getBoundingClientRect();
+    const buttons = [...gallery.querySelectorAll('button')];
+    const rects = buttons.map(button => button.getBoundingClientRect());
     return {
-      width,
+      width: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth,
-      columns: getComputedStyle(gallery).gridTemplateColumns.split(' ').length,
-      badges: [...gallery.querySelectorAll('[data-gallery-fit]')].map(badge => {
-        const button = badge.closest('button').getBoundingClientRect();
+      overflow: rects.some(r => r.left < box.left - 1 || r.right > box.right + 1 ||
+        r.top < box.top - 1 || r.bottom > box.bottom + 1),
+      overlaps: rects.some((a,i) => rects.slice(i+1).some(b =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)),
+      badges: buttons.map((button, i) => {
+        const badge = button.querySelector('[data-gallery-fit]');
         const rect = badge.getBoundingClientRect();
-        return {left: rect.left - button.left, right: button.right - rect.right,
-          bottom: button.bottom - rect.bottom,
-          badgeHeight: badge.querySelector('.badge').getBoundingClientRect().height};
+        const photo = rects[i];
+        const image = button.querySelector('img');
+        return {left: rect.left - photo.left, right: photo.right - rect.right,
+          bottom: photo.bottom - rect.bottom, badgeHeight: rect.height,
+          icon: Boolean(badge.querySelector('svg')), fit: getComputedStyle(image).objectFit,
+          height: photo.height, width: photo.width,
+          stripe: getComputedStyle(button, '::after').backgroundColor,
+          key: getComputedStyle(document.querySelector('[aria-label="Framing key"] [data-fit="' +
+            button.dataset.fit + '"]')).backgroundColor};
       }),
     };
   });
   expect(layout.scrollWidth).toBeLessThanOrEqual(layout.width + 1);
-  expect(layout.columns).toBe(layout.width < 640 ? 3 : layout.width < 1024 ? 4 : 5);
+  expect(layout.overflow).toBe(false);
+  expect(layout.overlaps).toBe(false);
+  expect(layout.badges.length).toBeGreaterThan(0);
   for (const badge of layout.badges) {
+    expect(badge.icon).toBe(true);
+    expect(badge.fit).toBe('contain');
+    expect(badge.width).toBeGreaterThanOrEqual(91);
+    expect(badge.height).toBeGreaterThanOrEqual(71);
+    expect(badge.stripe).toEqual(badge.key);
+    expect(badge.stripe).not.toBe('rgba(0, 0, 0, 0)');
     expect(badge.left).toBeGreaterThanOrEqual(0);
     expect(badge.right).toBeGreaterThanOrEqual(0);
     expect(badge.bottom).toBeGreaterThanOrEqual(0);
@@ -60,7 +83,7 @@ for (const theme of ['light', 'dark']) {
       await editor.locator('#selected-fit').selectOption('fit');
       await editor.locator('#selected-matte').selectOption('black');
       await editor.getByRole('button', { name: 'Save framing', exact: true }).click();
-      await expect(page.locator('[data-gallery-photo="portrait"] [data-gallery-fit] .badge')).toHaveText('Whole');
+      await expect(page.locator('[data-gallery-photo="portrait"] [data-gallery-fit]')).toHaveText('Whole');
       await expect(editor.locator('#selected-fit')).toHaveValue('fit');
       await page.keyboard.press('Escape');
       await expect(editor).toBeHidden();
@@ -83,6 +106,8 @@ for (const theme of ['light', 'dark']) {
       await expect(page.locator('#all-photo-layouts')).toBeVisible();
       await page.locator('#all-photo-layouts > summary').click();
       await expect(page.locator('#all-photo-fit')).toBeEnabled();
+      await expect(page.locator('#all-photo-fit option')).toHaveText(['Fill frame', 'Show whole photo']);
+      await expect(page.locator('#all-photo-matte option')).toHaveText(['Soft photo', 'Colour wash', 'White', 'Black']);
       await fitsGallery(page);
     } finally {
       const headers = { Origin: new URL(page.url()).origin };
@@ -211,7 +236,7 @@ for (const theme of ['light', 'dark']) {
 }
 
 
-test('gallery keeps its real grid and corner badges behind a forwarded backend host', async ({ page }) => {
+test('gallery keeps its mosaic and corner markers behind a forwarded backend host', async ({ page }) => {
   await page.route('**/photos', async route => {
     // Emulate a port forward that passes the VM host rather than the browser origin.
     const response = await route.fetch({ headers: {
@@ -224,7 +249,7 @@ test('gallery keeps its real grid and corner badges behind a forwarded backend h
   await fitsGallery(page);
   const placement = await page.locator('[data-gallery-photo="coast"] button').evaluate(button => {
     const image = button.getBoundingClientRect();
-    const badge = button.querySelector('[data-gallery-fit] .badge').getBoundingClientRect();
+    const badge = button.querySelector('[data-gallery-fit]').getBoundingClientRect();
     return {left: badge.left - image.left, bottom: image.bottom - badge.bottom,
       imageWidth: image.width, badgeWidth: badge.width};
   });
@@ -254,4 +279,69 @@ test('HTMX album refresh progress occupies space only while refreshing', async (
   finishRefresh();
   await expect(progress).toBeHidden();
   await expect(refresh.getByRole('button')).toBeEnabled();
+});
+
+test('mosaic stacks landscapes beside the original portrait and corrects stale dimensions', async ({ page }) => {
+  const sizes = { coast: [900, 600], forest: [400, 600], dunes: [900, 600],
+    lake: [400, 400], moor: [1500, 150], portrait: [300, 900] };
+  await page.route('**/thumbnail/*', route => {
+    const [w, h] = sizes[new URL(route.request().url()).pathname.split('/').pop()] || [400, 300];
+    return route.fulfill({ contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"></svg>` });
+  });
+  await page.goto('/photos');
+  const gallery = page.locator('#photo-gallery .pf-mosaic');
+  await expect(gallery.locator('img')).toHaveCount(6);
+  await gallery.locator('img').evaluateAll(images => Promise.all(images.map(img => img.decode())));
+  await expect.poll(async () => gallery.evaluate(g => {
+    const [top, tall, bottom, square] = [...g.children].map(el => el.getBoundingClientRect());
+    return Math.abs(top.left - bottom.left) < 1 && Math.abs(tall.top - top.top) < 1 &&
+      Math.abs(bottom.bottom - tall.bottom) < 1 && tall.left > top.right &&
+      Math.abs(tall.width / tall.height - 2/3) < 0.01 &&
+      Math.abs(top.width / top.height - 1.5) < 0.01 &&
+      Math.abs(square.width - square.height) < 1;
+  })).toBe(true);
+  await fitsGallery(page);
+  const oldWidth = (await gallery.boundingBox()).width;
+  await page.setViewportSize({ width: oldWidth > 500 ? 320 : 1280, height: 900 });
+  await expect.poll(async () => (await gallery.boundingBox()).width).not.toBe(oldWidth);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await fitsGallery(page);
+});
+
+test('every background previews, saves and reopens from the mosaic', async ({ page }) => {
+  await page.goto('/photos');
+  const button = page.locator('[data-gallery-photo="portrait"] button');
+  const editor = page.locator('#photo-editor-dialog');
+  await button.click();
+  const fit = editor.locator('#selected-fit');
+  const matte = editor.locator('#selected-matte');
+  const previous = { photo_id: 'portrait', fit_mode: await fit.inputValue(), matte: await matte.inputValue() };
+  const headers = { Origin: new URL(page.url()).origin };
+  try {
+    for (const [mode, background, label] of [
+      ['fit', 'blur', 'Whole photo · Soft photo'], ['fit', 'colour', 'Whole photo · Colour wash'],
+      ['fit', 'white', 'Whole photo · White'], ['fit', 'black', 'Whole photo · Black'],
+      ['fill', 'black', 'Fill frame'],
+    ]) {
+      await fit.selectOption(mode);
+      await matte.selectOption(background);
+      await expect(editor.locator('.selected-image img')).toHaveAttribute('src',
+        new RegExp('fit_mode=' + mode + '&matte=' + background));
+      await editor.getByRole('button', { name: 'Save framing' }).click();
+      await expect(button).toHaveAttribute('data-fit', mode);
+      await expect(button).toHaveAccessibleName(new RegExp('Custom framing · ' + label));
+      await expect(editor.getByRole('button', {name: 'Show now'})).toBeEnabled();
+      await expect(editor.getByRole('button', {name: 'Start rotation here'})).toBeEnabled();
+      await page.keyboard.press('Escape');
+      await expect(button).toBeFocused();
+      await button.click();
+      await expect(fit).toHaveValue(mode);
+      await expect(matte).toHaveValue(background);
+    }
+    await page.keyboard.press('Escape');
+  } finally {
+    await page.request.post('/photo/framing', { headers, form: previous });
+    await page.request.post('/photo/preview/clear', { headers });
+  }
 });

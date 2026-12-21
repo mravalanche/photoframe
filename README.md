@@ -74,6 +74,12 @@ at startup when possible.
 Changing the Immich server requires a new API key. Changing either the server or key clears the
 selected album, hidden-photo choices and local photo cache so another account cannot reuse them.
 
+In **Photos**, the mosaic keeps portrait and landscape thumbnails uncropped. The green
+edge marks **Fill** and amber marks **Whole**. The corner icons match the key above the
+gallery. Open a photo to preview the actual frame crop or choose a whole-photo background
+(Soft photo, Colour wash, White or Black). Use **Photo layouts → Set all layouts** to
+apply a choice across the album.
+
 On **Frame**, choose **Keep this photo** to pause automatic changes for 1, 6 or 24 hours,
 until a date and time in the frame’s timezone, or until you choose **Resume rotation**.
 The pause survives restarts. **Next photo**, **Show now** and the display buttons replace
