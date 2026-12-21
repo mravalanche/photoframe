@@ -1,4 +1,6 @@
 import gzip
+import json
+from datetime import UTC, date, datetime, time
 
 import httpx
 import pytest
@@ -20,7 +22,20 @@ def test_legacy_album_assets_are_parsed():
                         "id": "photo",
                         "type": "IMAGE",
                         "originalFileName": "one.jpg",
-                        "exifInfo": {"exifImageWidth": 1200, "exifImageHeight": 800},
+                        "localDateTime": "2024-12-31T23:59:00Z",
+                        "exifInfo": {
+                            "exifImageWidth": 1200,
+                            "exifImageHeight": 800,
+                            "dateTimeOriginal": "2025-01-01T07:59:00Z",
+                            "timeZone": "America/Los_Angeles",
+                            "make": "Canon",
+                            "model": " Canon   EOS R ",
+                            "latitude": 35,
+                            "longitude": -118.42,
+                            "city": " Los Angeles ",
+                            "state": "California",
+                            "country": " United States ",
+                        },
                     }
                 ]
             },
@@ -31,14 +46,47 @@ def test_legacy_album_assets_are_parsed():
     )
     provider = ImmichProvider("https://immich.test", "key", client)
     assert provider.validate_connection().startswith("Connected")
-    assert provider.list_photos("album")[0].width == 1200
+    photo = provider.list_photos("album")[0]
+    assert photo.width == 1200
+    assert photo.taken_at == datetime(2024, 12, 31, 23, 59, tzinfo=UTC)
+    assert photo.metadata is not None
+    assert photo.metadata.photo_date == date(2024, 12, 31)
+    assert photo.metadata.photo_time == time(23, 59)
+    assert photo.metadata.timezone_label == "America/Los_Angeles"
+    assert photo.metadata.camera == "Canon EOS R"
+    assert photo.metadata.place == "Los Angeles, California, United States"
+    assert (photo.metadata.latitude, photo.metadata.longitude) == (35, -118.42)
 
 
 def test_new_album_shape_uses_metadata_search():
+    pages: list[int] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
+            assert request.url.path == "/api/albums/album"
             return httpx.Response(200, json={"id": "album", "albumName": "Trip"})
         assert request.url.path == "/api/search/metadata"
+        payload = json.loads(request.content)
+        page = payload["page"]
+        pages.append(page)
+        assert payload == {
+            "albumIds": ["album"],
+            "type": "IMAGE",
+            "page": page,
+            "size": 1000,
+            "withExif": True,
+        }
+        if page == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "assets": {
+                        "items": [{"id": "file", "fileCreatedAt": "2024-01-01T10:00:00Z"}],
+                        "nextPage": 2,
+                    }
+                },
+            )
+        assert page == 2
         return httpx.Response(
             200,
             json={
@@ -50,6 +98,14 @@ def test_new_album_shape_uses_metadata_search():
                             "originalFileName": "new.jpg",
                             "width": 800,
                             "height": 1200,
+                            "createdAt": "2024-03-30T18:00:00Z",
+                            "exifInfo": {
+                                "dateTimeOriginal": "2024-03-30T23:30:00Z",
+                                "timeZone": "UTC+2",
+                                "city": "Rome",
+                                "state": "rome",
+                                "country": "Italy",
+                            },
                         }
                     ],
                     "nextPage": None,
@@ -61,7 +117,75 @@ def test_new_album_shape_uses_metadata_search():
         base_url="https://immich.test/api/", transport=httpx.MockTransport(handler)
     )
     photos = ImmichProvider("https://immich.test", "key", client).list_photos("album")
-    assert [(p.filename, p.height) for p in photos] == [("new.jpg", 1200)]
+    assert pages == [1, 2]
+    file_photo, photo = photos
+    assert file_photo.taken_at == datetime(2024, 1, 1, 10, tzinfo=UTC)
+    assert file_photo.metadata is None
+    assert (photo.filename, photo.height) == ("new.jpg", 1200)
+    assert photo.taken_at == datetime(2024, 3, 30, 18, tzinfo=UTC)
+    assert photo.metadata is not None
+    assert photo.metadata.photo_date == date(2024, 3, 31)
+    assert photo.metadata.photo_time == time(1, 30)
+    assert photo.metadata.timezone_label == "UTC+02:00"
+    assert photo.metadata.place == "Rome, Italy"
+    assert photo.metadata.latitude is None
+    assert photo.metadata.longitude is None
+
+
+@pytest.mark.parametrize(
+    ("latitude", "longitude", "expected"),
+    [
+        (0, 30, (0, 30)),
+        (-10.25, 0, (-10.25, 0)),
+        (-90, 180, (-90, 180)),
+        (0, 0, (None, None)),
+        (1, None, (None, None)),
+        (90.01, 180, (None, None)),
+        (90, -180.01, (None, None)),
+        (True, 1, (None, None)),
+        (1, "2", (None, None)),
+        (float("nan"), 2, (None, None)),
+        (1, float("inf"), (None, None)),
+    ],
+)
+def test_immich_gps_requires_a_complete_valid_pair(latitude, longitude, expected):
+    photo = ImmichProvider._photo(
+        {
+            "id": "photo",
+            "exifInfo": {"latitude": latitude, "longitude": longitude, "city": "Whitby"},
+        }
+    )
+    assert photo.metadata is not None
+    assert (photo.metadata.latitude, photo.metadata.longitude) == expected
+    assert photo.metadata.place == "Whitby"
+
+
+@pytest.mark.parametrize(
+    ("local", "exif", "expected_time", "expected_zone"),
+    [
+        ("2024-12-31T02:30:00Z", None, time(2, 30), None),
+        ("2024-12-31", {"dateTimeOriginal": "2024-12-31T02:30:00Z"}, None, None),
+        ("invalid", {"dateTimeOriginal": "2024-12-31T02:30:00Z"}, time(2, 30), "UTC"),
+        (None, {"dateTimeOriginal": "2024-12-31T02:30:00+05:30"}, time(2, 30), "UTC+05:30"),
+        (None, {"dateTimeOriginal": "2024-12-31T02:30:00"}, None, None),
+        (None, {"dateTimeOriginal": "2024-12-31"}, None, None),
+    ],
+)
+def test_capture_date_never_assumes_immich_wall_clock_is_utc(
+    local, exif, expected_time, expected_zone
+):
+    photo = ImmichProvider._photo({"id": "photo", "localDateTime": local, "exifInfo": exif})
+    assert photo.metadata is not None
+    assert photo.metadata.photo_date == date(2024, 12, 31)
+    assert photo.metadata.photo_time == expected_time
+    assert photo.metadata.timezone_label == expected_zone
+
+
+@pytest.mark.parametrize("exif", [[], "invalid", {"city": 5, "make": {}, "dateTimeOriginal": []}])
+def test_invalid_optional_metadata_does_not_break_album(exif):
+    photo = ImmichProvider._photo({"id": "photo", "localDateTime": 5, "exifInfo": exif})
+    assert photo.metadata is None
+    assert photo.taken_at is None
 
 
 def test_compressed_responses_are_decoded_once():

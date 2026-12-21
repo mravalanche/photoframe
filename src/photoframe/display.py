@@ -22,6 +22,16 @@ from .models import DeviceSettings, DisplayDriver
 # native set_image path.
 _INDEXED_IMPRESSION_DRIVERS = frozenset({"inky.inky_uc8159", "inky.inky_ac073tc1a"})
 
+# Pimoroni's 7color and spectra6 buttons.py examples list A-D in BCM order.
+# The 13.3" board reserves GPIO 16 for the second display chip select.
+_IMPRESSION_BUTTON_PINS = {
+    "inky.inky_uc8159": (5, 6, 16, 24),
+    "inky.inky_ac073tc1a": (5, 6, 16, 24),
+    "inky.inky_e640": (5, 6, 16, 24),
+    "inky.inky_e673": (5, 6, 16, 24),
+    "inky.inky_el133uf1": (5, 6, 25, 24),
+}
+
 
 class DisplayError(RuntimeError):
     """The configured display cannot be discovered or updated."""
@@ -34,6 +44,11 @@ class DisplayProfile:
     resolution: tuple[int, int]
     detected: bool
     status: str
+    button_pins: tuple[int, ...] = ()
+
+    @property
+    def supports_buttons(self) -> bool:
+        return bool(self.button_pins)
 
 
 class ImageDisplay(Protocol):
@@ -93,6 +108,7 @@ class InkyDisplay:
                 resolution=(width, height),
                 detected=True,
                 status=f"Detected {model} at {width} x {height}",
+                button_pins=_IMPRESSION_BUTTON_PINS.get(type(panel).__module__, ()),
             ),
         )
 

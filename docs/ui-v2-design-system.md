@@ -101,6 +101,14 @@ for the active marker. The dock retains bottom safe-area padding. Do not replace
 with a differently weighted icon family. The vendored
 [Lucide license](../src/photoframe/static/vendor/lucide-LICENSE.txt) ships with the app.
 
+## Release-note typography
+
+Both latest-release and selected-release notes use `pf-release-notes`, also demonstrated in
+`/ui/showcase`. Keep the safe DOM Markdown renderer unchanged: this class supplies Inter heading
+hierarchy, paragraph rhythm, bullet and numbered lists, underlined semantic links and neutral code
+surfaces. Long links and preformatted lines wrap within the viewport in both themes. Keyboard
+focus follows the shared visible-focus treatment.
+
 ## Shared components
 
 Use the Jinja macros in `src/photoframe/templates/components/` as the canonical API. Their Daisy classes and variants are deliberate. Add a variant there when a product need recurs; avoid local copies of the same control.
@@ -162,6 +170,36 @@ The release picker selects the first installable newer entry after loading, with
 verification or a download. Header update status appears on phones and desktop only for an
 available/staged update, an active operation, or a failure needing attention. Phones use a 44px
 icon link with the full status in its accessible label; ordinary idle status stays on Updates.
+
+## Photo gallery
+
+The Photos mosaic shows the original thumbnail in its own orientation. Two landscape
+photos can stack beside a portrait, with other shapes sharing rows. Reserve space from
+album dimensions and use the decoded thumbnail to correct missing or rotated dimensions.
+Keep the whole image visible even for extreme panoramas. Preserve DOM and keyboard order,
+lazy loading, and a usable grid if the mosaic script is unavailable.
+
+A green lower edge with a filled-corners icon means Fill. An amber edge with an inset-photo
+icon means Whole. Repeat both icons with text in the key above the mosaic. Use the effective
+saved layout, including inherited defaults, and keep the confirmed “On frame” badge distinct
+at the top left. Include filenames, framing source and the whole-photo background in the
+accessible name and tooltip. The frame preview shows the actual output, including cropping
+or a Soft photo, Colour wash, White or Black background.
+
+Photos and Frame use their destination name as the main heading, with a quiet `Album · name`
+subtitle. The editor uses one flat surface, a compact sticky “Photo preview” heading and one 44px corner X.
+Controls sit beside the image on desktop and below a compact image on phones; Fit and Background
+share a row. The editor supports Escape and backdrop
+clicks, and restores focus to its opener. Keep the root scrollbar gutter stable while this
+editor is open so scroll-lock and scroll-driven gutter detection cannot oscillate its width. A drag that begins inside the panel does not dismiss it.
+
+On Frame, a pending preview appears as a quiet marker outside the image. Its explanation lasts
+four seconds, then stays dismissed across status polling and navigation until the selected photo
+changes. The adjacent quiet X clears the selected preview on the server, preserving the displayed
+photo, schedule and rotation; dismissal remains effective after polling and navigation. Active rendering, failure and completion feedback retain their existing behavior.
+
+[Mobile photo editor review](images/ui-v2-photo-editor-mobile.png) shows the single-surface
+layout at 393 × 852, with its complete action group visible.
 
 ## Mobile thumbnail records and advanced controls
 

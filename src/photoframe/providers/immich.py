@@ -1,12 +1,14 @@
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from threading import BoundedSemaphore
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from ..models import Album, Photo
+from ..models import Album, Photo, PhotoMetadata
 from .base import ProviderError
 
 
@@ -16,6 +18,102 @@ def _api_root(server_url: str) -> str:
     if not path.endswith("/api"):
         path += "/api"
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _calendar_value(value: object) -> date | datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return _timestamp(value)
+
+
+def _time_zone(value: object) -> tuple[tzinfo | None, str | None]:
+    if not isinstance(value, str) or len(value) > 80:
+        return None, None
+    if match := re.fullmatch(r"UTC([+-])([0-9]{1,2})(?::([0-9]{2}))?", value):
+        sign, hours, minutes = match.groups()
+        hour, minute = int(hours), int(minutes or 0)
+        if hour < 24 and minute < 60:
+            offset = timedelta(hours=hour, minutes=minute)
+            zone = timezone(-offset if sign == "-" else offset)
+            return zone, zone.tzname(None)
+        return None, None
+    try:
+        return ZoneInfo(value), value
+    except (ValueError, ZoneInfoNotFoundError):
+        return None, None
+
+
+def _capture_details(
+    local_value: object, exif: dict[str, Any]
+) -> tuple[date | None, time | None, str | None]:
+    local_date = _calendar_value(local_value)
+    zone, label = _time_zone(exif.get("timeZone"))
+    if isinstance(local_date, datetime):
+        # Immich represents the photographer's wall time, often with a synthetic Z.
+        return local_date.date(), local_date.time(), label
+    if local_date is not None:
+        return local_date, None, None
+
+    original = _calendar_value(exif.get("dateTimeOriginal"))
+    if not isinstance(original, datetime):
+        return original, None, None
+    if zone:
+        try:
+            captured = original.astimezone(zone) if original.tzinfo else original
+        except OverflowError:
+            return None, None, None
+        return captured.date(), captured.time(), label
+    if original.tzinfo is not None:
+        return original.date(), original.time(), original.tzname()
+    return original.date(), None, None
+
+
+def _labels(exif: dict[str, Any], *keys: str) -> list[str]:
+    labels: list[str] = []
+    seen: set[str] = set()
+    for key in keys:
+        value = exif.get(key)
+        if isinstance(value, str):
+            label = " ".join(value[:120].replace("\0", "").split())
+            folded = label.casefold()
+            if label and folded not in seen:
+                labels.append(label)
+                seen.add(folded)
+    return labels
+
+
+def _photo_metadata(local_value: object, exif: dict[str, Any]) -> PhotoMetadata | None:
+    photo_date, photo_time, timezone_label = _capture_details(local_value, exif)
+    camera = _labels(exif, "make", "model")
+    if len(camera) == 2 and camera[1].casefold().startswith(camera[0].casefold() + " "):
+        camera = camera[1:]
+    latitude, longitude = exif.get("latitude"), exif.get("longitude")
+    if latitude == 0 and longitude == 0:  # Immich uses this pair for missing GPS.
+        latitude = longitude = None
+    metadata = PhotoMetadata(
+        photo_date=photo_date,
+        photo_time=photo_time,
+        timezone_label=timezone_label,
+        camera=" ".join(camera) or None,
+        place=", ".join(_labels(exif, "city", "state", "country")) or None,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    if metadata.photo_date or metadata.camera or metadata.place or metadata.latitude is not None:
+        return metadata
+    return None
 
 
 class ImmichProvider:
@@ -119,7 +217,13 @@ class ImmichProvider:
             payload = self._request(
                 "POST",
                 "/search/metadata",
-                json={"albumIds": [album_id], "type": "IMAGE", "page": page, "size": 1000},
+                json={
+                    "albumIds": [album_id],
+                    "type": "IMAGE",
+                    "page": page,
+                    "size": 1000,
+                    "withExif": True,
+                },
             ).json()
             section = payload.get("assets", payload) if isinstance(payload, dict) else payload
             items = section.get("items", []) if isinstance(section, dict) else section
@@ -139,18 +243,17 @@ class ImmichProvider:
 
     @staticmethod
     def _photo(item: dict[str, Any]) -> Photo:
-        exif = item.get("exifInfo") or {}
-        raw_date = item.get("localDateTime") or item.get("fileCreatedAt") or item.get("createdAt")
-        try:
-            taken = datetime.fromisoformat(raw_date) if raw_date else None
-        except (ValueError, AttributeError):
-            taken = None
+        raw_exif = item.get("exifInfo")
+        exif = raw_exif if isinstance(raw_exif, dict) else {}
+        local_date = item.get("localDateTime")
+        raw_date = local_date or item.get("fileCreatedAt") or item.get("createdAt")
         return Photo(
             id=str(item["id"]),
             filename=item.get("originalFileName") or item.get("filename") or str(item["id"]),
             width=exif.get("exifImageWidth") or item.get("width"),
             height=exif.get("exifImageHeight") or item.get("height"),
-            taken_at=taken,
+            taken_at=_timestamp(raw_date),
+            metadata=_photo_metadata(local_date, exif),
         )
 
     def thumbnail(self, photo_id: str) -> tuple[bytes, str]:

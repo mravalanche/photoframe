@@ -2,18 +2,18 @@
 
 This document records the current scope, design, deployment model, operational behavior, security
 boundaries, and planned work for Photoframe. For a short installation and first-use path, start
-with [README.md](README.md).
+with [README.md](README.md). The [documentation index](docs/README.md) groups guides by task.
 
 ## Scope
 
 Photoframe is a local-first FastAPI application for configuring and operating a digital photo
-frame. Version 1:
+frame. It:
 
 - connects to an Immich photo library with a read-scoped API key;
-- loads albums and filters photos by the configured frame orientation;
+- loads albums with landscape, portrait and square photos, respecting hidden-photo choices;
 - provides browser-based selection, preview, schedule, and render controls;
-- prepares originals at the exact display resolution with EXIF correction, central cropping, RGB
-  conversion, and Lanczos resizing;
+- prepares originals at the exact display resolution with EXIF correction, whole-photo or fill
+  layouts, configurable backgrounds, RGB conversion, and Lanczos resizing;
 - auto-detects supported Pimoroni Inky panels or uses explicit display dimensions;
 - refreshes the catalog and bounded local photo cache unattended;
 - supports local-only or local-network HTTP/HTTPS operation without requiring a reverse proxy; and
@@ -61,6 +61,7 @@ The directory contains:
 - `settings.toml`: human-readable, validated application configuration, including `[network]`;
 - `.secret-key` and `secrets.bin`: the local Fernet key and encrypted Immich API key;
 - `photo-cache/`: bounded provider originals and cache metadata;
+- `diagnostics.json`: bounded app event history, retained across restarts;
 - `tls/photoframe-local.crt` and `tls/photoframe-local.key`: automatic HTTPS material, when used;
   and
 - runtime refresh and render status persisted as part of `settings.toml`.
@@ -72,7 +73,9 @@ The installer additionally creates the data directory with mode `0700`. Hand edi
 Reset restores application and listener settings to defaults, removes the stored provider
 credential and downloaded photo cache, and clears runtime selection. If the listener changes, the
 server returns to HTTP on `127.0.0.1:8000` and restarts. An existing app-generated TLS identity is
-retained under `tls/` and can be reused if automatic HTTPS is enabled again.
+retained under `tls/` and can be reused if automatic HTTPS is enabled again. Operational
+diagnostics history is also retained; see [diagnostics and connectivity](docs/diagnostics.md)
+for its contents, retention limits and troubleshooting steps.
 
 ## Raspberry Pi and systemd
 
@@ -259,6 +262,31 @@ centrally crops it to the panel aspect ratio, and resizes it with Lanczos resamp
 dimensions must be known before rendering. Panel-specific palette conversion remains the display
 driver's responsibility.
 
+### Display buttons
+
+Under **Settings → Display hardware → Display buttons**, assign each physical letter to
+**Next photo** (A by default), **Previous photo** (B), **Random photo** (C) or **Off** (D).
+Save button actions to apply them immediately. Assignments live in `[device.buttons]` in
+`settings.toml`. You can prepare them before connecting the panel.
+
+Next and previous wrap around in the current album or shuffle order. Random skips the current
+photo and leaves the shuffle order intact. Like the web Next photo control, navigation requires
+at least two eligible photos, clears a pending preview and leaves the automatic schedule unchanged.
+Wait for the frame to be idle. Holding a button does not repeat, and presses during a refresh,
+album change or maintenance are discarded.
+
+Photoframe uses the detected Raspberry Pi driver and Pimoroni’s wiring for
+[seven-colour](https://github.com/pimoroni/inky/blob/v2.4.0/examples/7color/buttons.py)
+and [Spectra 6](https://github.com/pimoroni/inky/blob/v2.4.0/examples/spectra6/buttons.py)
+Impressions. UC8159, AC073TC1A, E640 and E673 use BCM GPIO 5, 6, 16 and 24 for A–D.
+EL133UF1 (13.3-inch) uses 25 for C. Other drivers, including pHAT and wHAT, manual
+fallback profiles, demo and simulated displays do not claim button lines.
+
+If the card reports unavailable buttons, check the service account’s GPIO access and whether
+another program owns those pins. Save hardware settings to retry detection. Display rendering
+continues independently. During device soak, check each physical letter, a held press, a press
+while busy and a remapped action after restart. Confirm the next automatic change stays scheduled.
+
 ## Monitoring, refresh, and cache
 
 The unattended worker refreshes the selected catalog, prefetches orientation-eligible originals,
@@ -282,6 +310,10 @@ records attempts, successes, failures, cache size, scheduled render completion, 
 The JSON response includes retry timing, cache usage, and failure context, allowing monitoring to
 detect a running process that can no longer refresh its source or physical display. A reachable web
 page can therefore coexist with a degraded health response. The response is not cached.
+
+Recent app events and failures are available under **Settings → Advanced & recovery →
+Activity & diagnostics**, with a downloadable history. For log limitations and read-only Pi
+network checks, see [diagnostics and connectivity](docs/diagnostics.md).
 
 Use `GET /health/live` or `HEAD /health/live` when a monitor should check only that the web process
 is responding. This returns HTTP 200 independently of provider and display health. `/health/update`
@@ -389,23 +421,20 @@ green-CI path through develop.
 
 ### Feature priorities — agreed 2026-09-20
 
-The order below is the product backlog, separate from the engineering and release-readiness
-work below. These are proposals, not implemented features. Portrait-photo support is the first
-priority, followed by hiding photos from the frame.
+The original priority order is retained below. Checked entries are implemented; unchecked
+entries are proposals, separate from engineering and release-readiness work.
 
-- [ ] **1. Portrait photos and per-photo framing.** Make portrait and square photos discoverable
-  and selectable even on a landscape frame; they are currently excluded by orientation. Offer
-  per-photo **Show whole photo / Fill frame**, simple black or white borders, and an accurate
-  preview using the same preparation as the physical display. Preserve current defaults for
-  other photos and provider originals. Start here before considering a manual crop/focal-point
-  editor or automatic face detection.
-- [ ] **2. Hide from this frame.** Exclude selected photos from this frame's rotation without
-  deleting or modifying them in Immich. Include immediate Undo and a hidden-photo list with
-  Restore. Persist exclusions across restart and handle hiding the last eligible photo safely.
-- [ ] **3. Keep this photo.** Hold the last successfully displayed photo until a chosen time or
-  manual resume, with the exact local resume time visible. Persist through restart, continue
-  library refreshes, and resume without replaying missed updates. Make the effect of manually
-  showing another photo during a hold explicit.
+- [x] **1. Portrait photos and per-photo framing.** Landscape, portrait and square photos are
+  discoverable. Whole-photo/fill layouts, backgrounds, a shared default and saved per-photo
+  choices use an accurate frame preview without modifying provider originals. Manual focal-point
+  editing and automatic face detection remain separate future possibilities.
+- [x] **2. Hide from this frame.** Hidden photos are excluded from rotation without changing
+  Immich. Undo and a hidden-photo list allow restoration, and choices persist across restarts.
+- [x] **3. Keep this photo.** Pause automatic display changes from Frame for 1, 6 or 24 hours,
+  until a chosen local date and time, or until manual resume. The frame shows the local deadline
+  and rejects skipped or repeated clock times. A manual display change replaces the held photo
+  while preserving the pause. Library refreshes continue across restarts. The persisted resume
+  time excludes missed changes from catch-up without moving the schedule anchor.
 - [ ] **4. Recently displayed.** Keep a bounded history of successfully displayed photos with
   **Show again**. Do not record previews or failed renders as displayed photos.
 - [ ] **5. Memories from past years.** Offer photos from around this date in previous years,
@@ -419,6 +448,12 @@ priority, followed by hiding photos from the frame.
 
 ### Developer maintenance and appliance reliability
 
+- [x] **Basic app diagnostics.** Bounded persistent events and safe failure details are available
+  in Advanced settings with refresh, filtering and download. The browser needs a reachable app;
+  abrupt power loss and network outages may still require system logs.
+- [ ] **Read-only network diagnostics.** Consider interface state, local address, cached Wi-Fi
+  signal and locally retained state transitions. Investigate actual NetworkManager behavior on
+  the Pi before choosing any separately authorised reconnect or watchdog changes.
 - [ ] **Review outdated code, dependencies and tooling.** Audit runtime/development dependencies,
   Python APIs, GitHub Actions, installer assumptions and documentation. Record supported versions
   and replace obsolete usage with tested alternatives; distinguish useful upgrades from churn.
@@ -435,6 +470,48 @@ priority, followed by hiding photos from the frame.
   the catalog is held in memory. Persist enough catalog/prepared-photo state to keep rotating
   available photos through an offline restart. Provide concise readiness/failure information
   without requiring users to manage a cache queue; preserve storage and memory bounds.
+
+### First-time setup — deferred planning, 2026-11-05
+
+This is future work, outside today's dev-release scope. The existing `--headless` installer
+configures the app listener and HTTPS; it does not provision the Pi's Wi-Fi connection.
+
+- [ ] **Choose a headless onboarding route.** Compare these options before implementation:
+  - **Pre-provision with Raspberry Pi Imager:** configure home Wi-Fi while preparing the SD card,
+    then guide the owner to the frame's local address and app setup. Lowest added complexity;
+    retain it as a fallback, although changing networks may require another setup route.
+  - **Temporary Pi setup hotspot plus QR code (preferred direction to prototype):** show a
+    per-device, protected hotspot's join QR on the Inky panel, with its name, manual join details
+    and setup address. The phone joins the Pi, then a local setup page accepts the home network
+    and password. A Wi-Fi join QR connects the scanning phone to the encoded network; it does
+    not by itself transfer the home's Wi-Fi credentials to the Pi. Use a separate link/QR for
+    the setup page if needed. Test hotspot support and the hotspot-to-home-network handover on
+    the supported Pi/OS before committing to this route; do not assume concurrent connections.
+  - **Companion-assisted provisioning:** investigate Bluetooth or a companion application if
+    hotspot handover proves unreliable. This may avoid switching the phone's Wi-Fi, but adds
+    client-platform, pairing and maintenance work; defer unless the simpler routes fall short.
+- [ ] **Define a complete first-run journey.** Sequence network connection, local-address
+  discovery, provider setup, album choice and the first successful render. Separate successful
+  Wi-Fi association from provider/internet availability. Keep the flow usable offline, with
+  manual alternatives to QR scanning and clear progress on the frame and phone.
+- [ ] **Design the provisioning security and recovery boundary before building it.** Keep the
+  normal web app unprivileged; separately review a narrow OS networking helper and installer
+  permissions. Authorize setup through physical presence or a device-specific setup secret;
+  choose how the local page protects submitted credentials. Keep home passwords out of QR
+  codes, URLs, app settings, diagnostics and downloads; let the OS network manager retain them.
+  Make setup access time-limited, shut it down after success, and remove the displayed join
+  secret from e-ink. Specify an explicit physical recovery action rather than opening setup
+  automatically after every transient outage. Preserve existing app settings and saved working
+  network profiles until a replacement is confirmed.
+- [ ] **Prove the future prototype on hardware.** Cover fresh boot without internet, supported
+  phone QR scanning and manual entry, incorrect passwords, hidden SSIDs and supported bands,
+  interruption/reboot during handover, reconnecting the phone to the home network, finding the
+  new frame address, and deliberate setup re-entry after a router change. Confirm that ordinary
+  operation does not expose setup endpoints or retain credential-bearing logs/display content.
+
+Reference capabilities: [Raspberry Pi Imager OS customisation](https://www.raspberrypi.com/documentation/computers/getting-started.html)
+and [NetworkManager hotspot commands](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nmcli.html).
+These establish available building blocks, not a validated Photoframe provisioning design.
 
 ### P0 — security, recovery, and release confidence
 
@@ -475,49 +552,38 @@ Before tagging or pushing a release candidate:
 - [ ] Run `uv lock --check` and `uv run poe check` with current advisory data.
 - [ ] Review the complete diff, including generated lock or secret-baseline changes.
 - [ ] Confirm README quick-start commands and all local Markdown links.
+- [ ] Pass `npm run test:browser`, including open disclosures, menus and conditional controls
+  at phone, tablet and desktop widths; review any failure screenshots or traces.
 - [ ] Test a clean first run at HTTP `127.0.0.1:8000`.
 - [ ] Test confirmed changes for LAN binding, port, automatic HTTPS, and supplied HTTPS files.
 - [ ] Verify systemd install, restart, boot startup, logs, and uninstall on Raspberry Pi.
 - [ ] Confirm no credentials, private keys, data-directory files, caches, or test artifacts are
   tracked.
 - [ ] Record known limitations, migration notes, and recovery steps in the release notes.
-- [ ] Commit only reviewed changes, create the release tag, and push through the normal protected
-  branch/review process.
+- [ ] Commit reviewed changes and use the protected develop-to-main and Release Please PR flow.
+  Let Release Please create the stable tag; approve the protected signing job and verify its assets.
 
 
-## Settings, recovery and loading follow-up (September 2026)
+## Current interface and reliability status
 
-Implemented for review on a feature branch based on `develop`:
+Frame, Photos and Settings share the same themes, typography, components and mobile dock.
+Software updates lives in Settings; the contextual activity tray appears for active operations
+and relevant update steps. Album selection, photo order and schedule stay on Frame. Photos owns
+preview, framing, layout records and hidden-photo recovery.
 
-- The header has a compact software-update status and one theme toggle. The persistent mobile dock
-  exposes Frame, Photos and Settings. A contextual tray appears for active operations and relevant
-  update steps. Settings opens Photo provider directly, with Display hardware, Software updates,
-  and Advanced & recovery as sections that wrap within the mobile viewport.
-  Shared themes, buttons, typography, status colours and focus styles apply throughout.
-- Album choice, next-photo control, photo order and schedule remain on the Frame page. Photo previews,
-  per-photo layouts, the layout table and hidden-photo recovery live on the Photos page.
-  Hardware saves preserve the schedule and run under the exclusive operation guard. Existing
-  combined workflow submissions remain supported; schedule-only saves preserve hardware.
-- Software updates show a status icon with text, relative last-check time (exact time available
-  on the timestamp), and a separate expandable release-notes panel below the controls. The installed version
-  has its own display and refreshes after an update; application assets use release-version URLs. Browser controls
-  disable while status is unavailable. The existing session, origin, confirmation and restart
-  protections remain intact; `/updates` redirects to the Settings section.
-- **Refresh photos & thumbnails** reloads the selected album and retries negative decode verdicts.
-  It preserves the displayed photo, valid preview, and schedule, and changes thumbnail URLs to
-  bypass stale browser cache. Failed provider refresh leaves the current catalog intact.
-  Missing thumbnails show an explicit unavailable placeholder.
-- Slow loading is an explicit user priority. The initial shell shows saved album/schedule
-  information, Settings links and an accessible loading/error/retry state immediately. Settings
-  sections use only saved configuration and do not wait for photo fetching or eligibility checks.
-  Provider, hardware and workflow saves run blocking work off the event loop.
+The initial page shell and Settings use saved configuration without waiting for provider photo
+loading. Album preparation reports phases and counts, supports cooperative cancellation between
+requests, and commits a replacement album only when it is ready. Provider failures preserve the
+current catalog and displayed photo. **Refresh photos & thumbnails** retries missing-image verdicts
+and refreshes browser thumbnail URLs.
 
-Album preparation now exposes phases and prepared-photo counts for initial/background loading,
-selection and manual recovery. Cancellation is cooperative between photo requests, with an atomic
-commit boundary; a later confirmed album choice replaces queued preparation. The initial workspace
-leaves photo loading to the background worker so the album picker can appear earlier.
-Unvalidated photos are not made eligible. Measure responsiveness on the physical frame;
-the original missing-image incident has not been reproduced on that device.
+The mobile Album selector is constrained to the viewport. Required browser integration checks
+open disclosures and menus, including photo framing, published-release selection, weekly schedules
+and custom intervals. These layout checks complement the remaining accessibility and physical
+hardware checks in the roadmap.
 
-Release state: the Settings/recovery work and later photo-control and presentation updates
-shipped in stable `v1.4.0`. The remaining physical failure-injection drill is tracked above.
+The v2 interface and mobile overflow fix are included in stable `v2.0.0`. App diagnostics was
+integrated afterwards. Documentation follows its branch; use the installed version's
+[release notes](CHANGELOG.md) to check feature availability. The wider physical failure-injection
+drill remains outstanding, and the original missing-image incident has not been reproduced on
+that device.

@@ -17,10 +17,13 @@ from pydantic import HttpUrl
 from ..image_processing import ImageProcessingError
 from ..models import (
     AppSettings,
+    ButtonAction,
+    ButtonAssignments,
     DisplayDriver,
     NetworkSettings,
     Orientation,
     PhotoFraming,
+    PhotoHold,
     PhotoOrder,
     PhotoPreference,
     ProviderKind,
@@ -28,9 +31,11 @@ from ..models import (
     ScheduleMode,
 )
 from ..renderer import RenderPhase, RenderState
+from ..schedule import hold_deadline
 from ..selector import active_selection, next_photo, shuffled_photo_ids
 from ..settings import SecretStore, SettingsRepository
 from ..tls import tls_paths
+from ..updater.maintenance import MaintenanceError
 from .album_load import AlbumLoad, AlbumLoadCancelled
 from .runtime import Runtime
 
@@ -173,8 +178,10 @@ class ConfigurationService:
             self.repository.update(record_success)
             self.runtime.refresh_albums()
             self.runtime.clear_photos()
+            self.runtime.diagnostics.record("provider.connected")
             return message
         except Exception as exc:
+            self.runtime.diagnostics.record("provider.failed", exc)
             checked_at = datetime.now(UTC)
             message = str(exc)
 
@@ -226,6 +233,7 @@ class ConfigurationService:
         except AlbumLoadCancelled:
             raise
         except Exception as exc:
+            self.runtime.diagnostics.record("catalog.failed", exc)
             raise RuntimeError(
                 "The album could not be refreshed. Your current photos are unchanged; "
                 "check the photo source and try again."
@@ -258,6 +266,7 @@ class ConfigurationService:
                 record_refresh,
                 preview_id=preview_id if preview_id in eligible_ids else None,
             )
+        self.runtime.diagnostics.record("catalog.refreshed")
         return (
             f"Refreshed {len(photos)} photos; {len(eligible)} available for this frame. "
             "The picture on your frame and its schedule are unchanged."
@@ -288,7 +297,10 @@ class ConfigurationService:
 
         previous = self.repository.load()
         rendered_before = (
-            self.runtime.photo(self.runtime.renderer.rendered_photo_id())
+            self.runtime.photo(
+                self.runtime.renderer.rendered_photo_id()
+                or previous.refresh_status.last_rendered_photo_id
+            )
             or self.runtime.preserved_display_photo()
         )
         eligible_before = self.runtime.photo_eligibility(
@@ -314,6 +326,7 @@ class ConfigurationService:
         except AlbumLoadCancelled:
             raise
         except Exception as exc:
+            self.runtime.diagnostics.record("catalog.failed", exc)
             raise RuntimeError(
                 f"Could not use {album.name}. Your current album is unchanged; "
                 "check the photo source and try again."
@@ -339,6 +352,7 @@ class ConfigurationService:
 
         with load.committing() if load else nullcontext():
             self.runtime.commit_album(photos, displayed_before, choose_album)
+        self.runtime.diagnostics.record("catalog.refreshed")
         return f"Selected {album.name}; found {len(photos)} images"
 
     def save_workflow(self, form: WorkflowInput) -> str:
@@ -577,11 +591,13 @@ class ConfigurationService:
             settings.refresh_status.last_render_error = None
 
         self.repository.update(save)
+        self.runtime.diagnostics.record("display.completed")
 
     def _manual_render_failed(self, message: str) -> None:
         self.repository.update(
             lambda saved: setattr(saved.refresh_status, "last_render_error", message[:500])
         )
+        self.runtime.diagnostics.record("display.failed", message)
 
     def start_render(self, operation_id: str | None = None) -> None:
         if self.runtime.maintenance_gate.maintenance:
@@ -595,26 +611,88 @@ class ConfigurationService:
         self._require_eligible(photo.id)
 
         try:
-            if self.runtime.has_display():
-                self.runtime.render_service.start(
-                    photo.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
-            else:
-                self.runtime.prepare_photo(photo.id)
-                self.runtime.renderer.start(
-                    photo.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
+            self.runtime.render_service.start(
+                photo.id,
+                operation_id=operation_id,
+                on_complete=self._manual_render_completed,
+                on_failure=self._manual_render_failed,
+                simulate=not self.runtime.has_display(),
+            )
         except ImageProcessingError:
             self.runtime.set_preview(None)
             raise
 
-    def start_next_photo(self, request_id: str, operation_id: str | None = None) -> str:
+    def hold_photo(self, revision: str, duration: str, local_time: str, timezone: str) -> None:
+        def save(settings: AppSettings) -> None:
+            status = settings.refresh_status
+            now = datetime.now(UTC)
+            if not status.last_rendered_photo_id:
+                raise ValueError("Show a photo on the frame before keeping it.")
+            if revision != (status.display_snapshot_token or status.last_rendered_photo_id):
+                raise ValueError(
+                    "The frame changed. Close this dialog and check the current photo."
+                )
+            if status.photo_hold and status.photo_hold.active(now):
+                raise ValueError("Rotation is already paused.")
+            if timezone != settings.device.timezone:
+                raise ValueError("The frame timezone changed. Close this dialog and try again.")
+            status.photo_hold = PhotoHold(
+                started_at=now,
+                resume_at=hold_deadline(duration, local_time, timezone, now),
+            )
+
+        with self.runtime.photo_edit():
+            self.repository.update(save)
+
+    def resume_rotation(self, started_at: str) -> None:
+        def save(settings: AppSettings) -> None:
+            hold = settings.refresh_status.photo_hold
+            now = datetime.now(UTC)
+            if not hold or not hold.active(now) or hold.started_at.isoformat() != started_at:
+                raise ValueError("The pause already changed. Check the current frame.")
+            hold.resume_at = now
+
+        with self.runtime.photo_edit():
+            self.repository.update(save)
+
+    def save_buttons(self, assignments: ButtonAssignments) -> str:
+        self.repository.update(lambda saved: setattr(saved.device, "buttons", assignments))
+        return "Display buttons saved"
+
+    def press_button(self, letter: str) -> None:
+        # Reserve the idle frame only through admission. The renderer then
+        # owns the hardware lock until the blocking panel refresh returns.
+        try:
+            with (
+                self.runtime.maintenance_gate.operation(),
+                self.runtime.interactive_operation(),
+                self.runtime.photo_edit(),
+            ):
+                display = self.runtime.display
+                if not display or not display.profile.supports_buttons:
+                    return
+                buttons = self.repository.load().device.buttons
+                action = buttons.model_dump().get(letter, ButtonAction.OFF)
+                if action != ButtonAction.OFF:
+                    press_id = secure_random.token_hex(16)
+                    self.start_next_photo(
+                        press_id,
+                        operation_id=press_id,
+                        action=action,
+                        cancelled=self.runtime.buttons_stopped,
+                    )
+        except (MaintenanceError, ValueError):
+            # Busy frames and incomplete albums should never queue a later press.
+            return
+
+    def start_next_photo(
+        self,
+        request_id: str,
+        operation_id: str | None = None,
+        *,
+        action: ButtonAction = ButtonAction.NEXT,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> str:
         """Start one manual successor without touching automatic schedule state."""
         if self.runtime.maintenance_gate.maintenance:
             raise ValueError("Photoframe is preparing to restart for an update")
@@ -642,27 +720,21 @@ class ConfigurationService:
             if current_id is None:
                 selection = active_selection(eligible, settings.frame)
                 current_id = selection.photo.id if selection.photo else None
-            candidate = next_photo(eligible, settings.frame, current_id)
+            candidate = next_photo(eligible, settings.frame, current_id, action=action)
             if candidate is None:
                 raise ValueError("Next photo needs at least two distinct eligible photos")
+            if cancelled and cancelled():
+                raise ValueError("Display buttons stopped during photo selection")
             cleared_preview = self.runtime.preview_id() is not None
             self.runtime.set_preview(None)
 
-            if self.runtime.has_display():
-                started = self.runtime.render_service.start(
-                    candidate.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
-            else:
-                self.runtime.prepare_photo(candidate.id)
-                started = self.runtime.renderer.start(
-                    candidate.id,
-                    operation_id=operation_id,
-                    on_complete=self._manual_render_completed,
-                    on_failure=self._manual_render_failed,
-                )
+            started = self.runtime.render_service.start(
+                candidate.id,
+                operation_id=operation_id,
+                on_complete=self._manual_render_completed,
+                on_failure=self._manual_render_failed,
+                simulate=not self.runtime.has_display(),
+            )
             if started.photo_id != candidate.id:
                 raise ValueError(
                     "Another frame update started first; retry Next photo when it finishes"

@@ -16,10 +16,8 @@ It connects to Immich, selects and filters an album for the installed display, p
 the panel's native resolution, and drives supported Pimoroni Inky hardware. A built-in simulator
 makes the complete setup flow usable before hardware is connected.
 
-For architecture, Raspberry Pi operations, security detail, and planned work, see
-[PROJECT.md](PROJECT.md).
-For the interface themes, shared components, and screenshots, see the
-[v2 design system](docs/ui-v2-design-system.md).
+Use the [documentation index](docs/README.md) to find setup, troubleshooting, updates,
+architecture, interface conventions, and contributor guidance.
 
 ## Prerequisites
 
@@ -76,6 +74,24 @@ at startup when possible.
 Changing the Immich server requires a new API key. Changing either the server or key clears the
 selected album, hidden-photo choices and local photo cache so another account cannot reuse them.
 
+In **Photos**, the mosaic keeps portrait and landscape thumbnails uncropped. The green
+edge marks **Fill** and amber marks **Whole**. The corner icons match the key above the
+gallery. Open a photo to preview the actual frame crop or choose a whole-photo background
+(Soft photo, Colour wash, White or Black). Use **Photo layouts → Set all layouts** to
+apply a choice across the album.
+
+On **Frame**, choose **Keep this photo** to pause automatic changes for 1, 6 or 24 hours,
+until a date and time in the frame’s timezone, or until you choose **Resume rotation**.
+The pause survives restarts. **Next photo**, **Show now** and the display buttons replace
+the photo without ending the pause. When rotation resumes, the frame waits for its next
+scheduled change and skips missed updates.
+
+On a supported Inky Impression, press **A** for the next photo, **B** for the previous
+photo or **C** for a random photo. **D** starts off. Change any assignment in
+**Settings → Display hardware → Display buttons**. Presses while the frame is busy
+are ignored. [Display button support](PROJECT.md#display-buttons) covers compatible
+panels and troubleshooting.
+
 Frame updates and album preparation appear in a pinned activity bar, including the initial
 library load and **Refresh photos & thumbnails**. The bar shows the current phase and the number
 of matching photos prepared for the frame, downloading and checking images as needed.
@@ -88,7 +104,7 @@ To limit memory use on the frame, Immich responses are capped at 32 MiB and albu
 assets. Large JPEGs are downsampled before decoding; images that still exceed the decoding limit
 use the provider preview when available. Unsupported images are excluded from the frame's photo
 list.
-Photo and album rails request Immich's smaller thumbnail rendition. The displayed-photo fallback
+Photo and album thumbnails request Immich's smaller thumbnail rendition. The displayed-photo fallback
 and HEIC render fallback continue to use the larger preview rendition.
 
 ## Basic configuration
@@ -116,6 +132,14 @@ explain when an administrator upgrade is needed to enable this option. See the
 **Undo** or restore it from **Hidden from this frame**. A hidden photo already on the frame stays visible
 until the next update.
 
+On **Frame**, the date beneath **On frame** comes from Immich. **Photo details** shows the available
+time, camera and dimensions for the last photo that successfully reached the frame. In **Frame
+settings → Photo information**, enable **Show photo location** to see Immich's place name and
+recorded coordinates. The setting starts off. When enabled, location is visible to any client that
+can reach this Photoframe. For GPS coordinates in map coverage, **Load map** opens a map inside the
+details dialog. OpenFreeMap receives requests for the area you're viewing. Place names and
+coordinates remain available without internet. The physical display continues to show the photo.
+
 For interval schedules, choose a common duration with the slider or an exact duration from
 30 seconds to 30 days with **Custom interval**. Daily and weekly schedules are still available.
 
@@ -130,6 +154,11 @@ For interval schedules, choose a common duration with the slider or an exact dur
 Changing the active endpoint requires confirmation. Photoframe restarts its web server after the
 response is sent, so reconnect at the address shown in the preview. `0.0.0.0` is a bind address,
 not a browser address, and `localhost` does not reach the frame from another device.
+
+**Settings → Advanced & recovery → Activity & diagnostics** shows recent failures and
+app events, retained across restarts, with a downloadable log. See
+[diagnostics and connectivity](docs/diagnostics.md) for retention, troubleshooting,
+and Raspberry Pi Wi-Fi recovery considerations.
 
 ## Security note
 

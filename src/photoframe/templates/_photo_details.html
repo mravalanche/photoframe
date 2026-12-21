@@ -1,0 +1,43 @@
+{% import "components/actions.html" as actions %}
+{% set metadata = photo.metadata %}
+{% set has_point = show_photo_location and metadata and metadata.latitude is not none and metadata.longitude is not none %}
+<div class="space-y-4" data-photo-details-content>
+  <p class="pf-subheading break-words">{{ photo.filename }}</p>
+  <dl class="grid grid-cols-2 gap-3">
+    {% if photo_date_label %}
+      <div class="min-w-0"><dt class="pf-metadata text-base-content/70">Photo date</dt><dd><time datetime="{{ metadata.photo_date.isoformat() }}">{{ photo_date_label }}</time></dd></div>
+    {% endif %}
+    {% if photo_time_label %}
+      <div class="min-w-0"><dt class="pf-metadata text-base-content/70">Time</dt><dd>{{ photo_time_label }}{% if metadata.timezone_label %} {{ metadata.timezone_label }}{% endif %}</dd></div>
+    {% endif %}
+    {% if metadata and metadata.camera %}
+      <div class="min-w-0"><dt class="pf-metadata text-base-content/70">Camera</dt><dd class="break-words">{{ metadata.camera }}</dd></div>
+    {% endif %}
+    {% if photo.width and photo.height %}
+      <div class="min-w-0"><dt class="pf-metadata text-base-content/70">Image size</dt><dd>{{ photo.width }} × {{ photo.height }} px</dd></div>
+    {% endif %}
+    {% if show_photo_location and metadata and metadata.place %}
+      <div class="col-span-2 min-w-0 sm:col-span-1" data-photo-location><dt class="pf-metadata text-base-content/70">Location</dt><dd class="break-words">{{ metadata.place }}</dd></div>
+    {% endif %}
+    {% if has_point %}
+      <div class="col-span-2 min-w-0 sm:col-span-1" data-photo-location><dt class="pf-metadata text-base-content/70">Recorded coordinates</dt><dd>{{ '%.6f'|format(metadata.latitude) }}, {{ '%.6f'|format(metadata.longitude) }}</dd></div>
+    {% endif %}
+  </dl>
+  {% if has_point %}
+    {% if -85.05112878 <= metadata.latitude <= 85.05112878 %}
+      <div class="space-y-3 border-t border-base-300 pt-4" data-photo-map-panel data-latitude="{{ metadata.latitude }}" data-longitude="{{ metadata.longitude }}">
+        <p class="pf-help text-base-content/70" id="photo-map-disclosure">OpenFreeMap receives requests for the area you view.</p>
+        {{ actions.button('Load map', 'secondary', attrs={'data-load-photo-map': '', 'aria-describedby': 'photo-map-disclosure'}) }}
+        <p class="pf-help text-base-content/70" data-photo-map-status role="status" hidden></p>
+        <div class="photo-details-map relative overflow-hidden rounded-box border border-base-300 bg-base-200" data-photo-map role="region" aria-label="Map of the recorded photo location" hidden></div>
+        <p class="pf-help text-base-content/70" data-photo-map-attribution hidden>
+          <a class="link" href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a> ·
+          © <a class="link" href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> ·
+          © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
+        </p>
+      </div>
+    {% else %}
+      <p class="pf-help text-base-content/70">The map does not cover this latitude.</p>
+    {% endif %}
+  {% endif %}
+</div>

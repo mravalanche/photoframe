@@ -236,3 +236,16 @@ def test_concurrent_album_changes_publish_matching_settings_and_catalog(
     assert saved.frame.album_name == "Third album"
     assert runtime.catalog_snapshot()[1] == [Photo(id="third-photo", filename="third.jpg")]
     assert provider.photo_calls == ["new", "third"]
+
+
+def test_select_album_after_restart_preserves_last_success_without_snapshot(tmp_path: Path):
+    provider = AlbumProvider()
+    service, runtime = service_for(tmp_path, provider)
+    runtime.albums = provider.list_albums()
+    displayed = Photo(id="last-success", filename="held.jpg")
+    runtime.photos = [Photo(id="other", filename="other.jpg"), displayed]
+    runtime.repository.update(
+        lambda saved: setattr(saved.refresh_status, "last_rendered_photo_id", displayed.id)
+    )
+    service.select_album("new")
+    assert runtime.preserved_display_photo() == displayed

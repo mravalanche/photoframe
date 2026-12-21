@@ -3,18 +3,45 @@
 {% import "components/feedback.html" as feedback %}
 {% import "components/forms.html" as forms %}
 {% import "components/surfaces.html" as surfaces %}
+{% macro fit_icon(mode) -%}
+  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {% if mode == 'fill' %}<path d="M3 8V3h5m4 0h5v5m0 4v5h-5M8 17H3v-5"/><path fill="currentColor" d="M7 7h6v6H7z"/>
+    {% else %}<rect x="2" y="3" width="16" height="14" rx="2"/><rect x="7" y="6" width="6" height="8" rx=".6" fill="currentColor" stroke="none"/>{% endif %}
+  </svg>
+{%- endmacro %}
 <section class="library-section space-y-5" aria-label="Photo library">
-  <p class="eligibility-summary flex flex-wrap gap-2 text-sm">{{ feedback.badge(eligible|length ~ ' in rotation', 'success') }}{{ feedback.badge(hidden_photos|length ~ ' hidden') }}{% if unsupported_count %}{{ feedback.badge(unsupported_count ~ ' unavailable', 'error') }}{% endif %}</p>
-  <form method="post" action="/album/refresh" data-album-refresh-form hx-post="/album/refresh" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" hx-disabled-elt="find button" hx-indicator="#album-refresh-progress" class="album-recovery flex flex-wrap items-center gap-3" hx-sync="this:drop">
-    {{ actions.button('Refresh photos & thumbnails', 'secondary', 'sm', type='submit', disabled=render_state.active) }}
-    <span id="album-refresh-progress" class="htmx-indicator text-sm" role="status">Refreshing photos…</span>
-    <p class="text-sm text-base-content/65">Reload this album and retry missing photos.</p>
-  </form>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <p class="eligibility-summary flex flex-wrap gap-2 text-sm">{{ feedback.badge(eligible|length ~ ' in rotation', 'success') }}{{ feedback.badge(hidden_photos|length ~ ' hidden') }}{% if unsupported_count %}{{ feedback.badge(unsupported_count ~ ' unavailable', 'error') }}{% endif %}</p>
+    <form method="post" action="/album/refresh" data-album-refresh-form hx-post="/album/refresh" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" hx-disabled-elt="find button" hx-indicator="#album-refresh-progress" class="album-recovery flex flex-wrap items-center gap-3" hx-sync="this:drop">
+      {{ actions.button('Refresh photos & thumbnails', 'secondary', 'sm', type='submit', disabled=render_state.active) }}
+      <span id="album-refresh-progress" class="htmx-indicator hidden text-sm [&.htmx-request]:inline" role="status">Refreshing photos…</span>
+    </form>
+  </div>
   {% if browse_photos %}
-  <div class="thumbnail-rail flex gap-3 overflow-x-auto pb-3" aria-label="Photos available to preview">
-    {% for photo in browse_photos %}<form method="post" action="/photo/preview" hx-post="/photo/preview" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" class="thumbnail {{ 'selected' if selected_photo and selected_photo.id == photo.id }} relative w-32 shrink-0 sm:w-36">
-      <input type="hidden" name="photo_id" value="{{ photo.id }}"><button type="submit" class="card w-full overflow-hidden border bg-base-100 text-left transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary {{ 'border-primary' if selected_photo and selected_photo.id == photo.id else 'border-base-300' }}" aria-label="Preview {{ photo.filename }}"><img class="aspect-[4/3] w-full object-cover" src="/thumbnail/{{ photo.id }}{% if thumbnail_revision %}?refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt=""><span class="block truncate p-2 text-xs" title="{{ photo.filename }}">{{ photo.filename }}</span></button><span class="thumbnail-loading htmx-indicator absolute inset-x-2 bottom-2 rounded-box bg-base-100 px-2 py-1 text-center text-xs" role="status">Opening…</span>
-    </form>{% endfor %}
+  <div id="photo-gallery" class="space-y-2">
+    <div class="flex items-center gap-3 pf-metadata" role="group" aria-label="Framing key">
+      {% for mode, label in [('fill', 'Fill'), ('fit', 'Whole')] %}
+        <span class="inline-flex items-center gap-1.5"><span class="pf-fit-icon" data-fit="{{ mode }}">{{ fit_icon(mode) }}</span>{{ label }}</span>
+      {% endfor %}
+    </div>
+    {# HTMX restores inline styles on shared IDs during settle. Keep the measured height off that wrapper. #}
+    <div class="pf-mosaic" role="group" aria-label="Photos available to preview">
+      {% for photo in browse_photos %}
+      {% set framing = settings.frame.preference(photo.id) %}
+      {% set framing_source = 'Custom framing' if settings.frame.has_custom_framing(photo.id) else 'Default framing' %}
+      {% set on_frame = displayed_photo and displayed_photo.id == photo.id %}
+      {% set photo_details = framing_source ~ ' · ' ~ photo_layout_label(framing) %}
+      <form method="post" action="/photo/preview" hx-post="/photo/preview" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" hx-disabled-elt="find button" class="thumbnail min-w-0 {{ 'selected' if selected_photo and selected_photo.id == photo.id }}" data-gallery-photo="{{ photo.id }}">
+        <input type="hidden" name="photo_id" value="{{ photo.id }}">
+        <button type="submit" class="relative block h-full w-full cursor-pointer overflow-hidden bg-base-300 p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" data-fit="{{ framing.fit_mode }}" aria-label="Preview {{ photo.filename }} · {{ photo_details }}{{ ' · On frame now' if on_frame }}" aria-haspopup="dialog"{% if selected_photo and render_state.phase == RenderPhase.IDLE %} aria-controls="photo-editor-dialog"{% endif %} title="{{ photo.filename }} · {{ photo_details }}">
+          <img id="gallery-thumbnail-{{ loop.index }}" class="absolute inset-0 h-full w-full object-contain"{% if photo.width and photo.height and photo.width > 0 and photo.height > 0 %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} src="/thumbnail/{{ photo.id }}{% if thumbnail_revision %}?refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt="">
+          {% if on_frame %}<span class="pointer-events-none absolute left-1.5 right-1.5 top-1.5 text-left [&>.badge]:min-h-5 [&>.badge]:whitespace-nowrap [&>.badge]:py-0.5" data-on-frame>{{ feedback.badge('On frame', 'info', 'sm') }}</span>{% endif %}
+          <span class="pf-fit-icon" title="{{ photo_details }}" data-gallery-fit="{{ framing.fit_mode }}" aria-hidden="true">{{ fit_icon(framing.fit_mode) }}<span class="sr-only">{{ 'Whole' if framing.fit_mode == 'fit' else 'Fill' }}</span></span>
+          <span class="thumbnail-loading htmx-indicator pointer-events-none absolute inset-x-2 bottom-2 rounded-field bg-base-100 px-2 py-1 text-center pf-metadata" role="status">Opening…</span>
+        </button>
+      </form>
+      {% endfor %}
+    </div>
   </div>
   <p class="interaction-note text-sm text-base-content/65">Preview a photo, then choose <strong>Show now</strong> to put it on the frame.</p>
   {% else %}

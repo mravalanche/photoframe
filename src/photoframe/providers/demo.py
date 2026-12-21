@@ -5,7 +5,7 @@ from typing import ClassVar
 
 from PIL import Image
 
-from ..models import Album, Photo
+from ..models import Album, Photo, PhotoMetadata
 
 
 class DemoProvider:
@@ -29,6 +29,14 @@ class DemoProvider:
                 width=1600,
                 height=1000,
                 taken_at=base,
+                metadata=PhotoMetadata(
+                    photo_date=base.date(),
+                    photo_time=base.time(),
+                    camera="Demo camera",
+                    place="Bamburgh, Northumberland, United Kingdom",
+                    latitude=55.6085,
+                    longitude=-1.7099,
+                ),
             ),
             Photo(
                 id="forest",
@@ -36,6 +44,7 @@ class DemoProvider:
                 width=1600,
                 height=1000,
                 taken_at=base + timedelta(days=1),
+                metadata=PhotoMetadata(photo_date=(base + timedelta(days=1)).date()),
             ),
             Photo(
                 id="dunes",
@@ -89,9 +98,9 @@ class DemoProvider:
             next((photo.filename for photo in self.photos if photo.id == photo_id), "Photo")
         )
         portrait = photo_id == "portrait"
-        width, height = (800, 1100) if portrait else (1200, 750)
-        svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 1200 750">
-<rect width="1200" height="750" fill="{sky}"/><circle cx="900" cy="190" r="72" fill="{sun}" opacity=".88"/>
+        width, height = (750, 1200) if portrait else (1200, 750)
+        svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 1200 750" preserveAspectRatio="xMidYMid slice">
+<rect width="1200" height="750" fill="{sky}"/><circle cx="{720 if portrait else 900}" cy="190" r="72" fill="{sun}" opacity=".88"/>
 <path d="M0 520 Q250 310 520 520 T1200 430 V750 H0Z" fill="{land}"/>
 <path d="M0 605 Q280 470 590 610 T1200 560 V750 H0Z" fill="#111816" opacity=".55"/>
 <text x="52" y="690" fill="#f2efe6" opacity=".75" font-family="system-ui" font-size="26">{label}</text></svg>'''

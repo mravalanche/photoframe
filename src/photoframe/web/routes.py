@@ -1,7 +1,8 @@
 import os
 import secrets as secure_random
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from html import escape
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -12,13 +13,22 @@ from zoneinfo import ZoneInfo
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import __version__
+from ..image_processing import ImageProcessingError
 from ..lifecycle import RefreshWorker, health_payload
-from ..models import NetworkAccess, PhotoFraming, PhotoOrder, ScheduleMode
+from ..models import (
+    AppSettings,
+    ButtonAction,
+    ButtonAssignments,
+    NetworkAccess,
+    PhotoFraming,
+    PhotoOrder,
+    ScheduleMode,
+)
 from ..providers import ConfiguredProviderResolver, DemoProvider, ProviderError, ProviderResolver
 from ..renderer import RenderPhase
 from ..schedule import next_occurrence
@@ -40,7 +50,11 @@ from .forms import (
     WorkflowForm,
     parse_rotation_seconds,
 )
+from .images import public_rendition
 from .updates import register_updates
+
+MAP_TILE_ORIGIN = "https://tiles.openfreemap.org"
+MAP_CONNECTION_POLICY = f"connect-src 'self' {MAP_TILE_ORIGIN}"
 
 
 def schedule_label(target: datetime | None, timezone: str, now: datetime | None = None) -> str:
@@ -65,6 +79,17 @@ def schedule_label(target: datetime | None, timezone: str, now: datetime | None 
     return f"{prefix} · {relative}"
 
 
+def rotation_label(settings: AppSettings, due_at: datetime, now: datetime) -> str:
+    label = schedule_label(due_at, settings.device.timezone, now)
+    hold = settings.refresh_status.photo_hold
+    if hold and hold.active(now):
+        if hold.resume_at is None:
+            return "Paused until you resume"
+        if due_at < hold.resume_at:
+            return f"Paused · skipping {label}"
+    return label
+
+
 def photo_layout_label(framing: PhotoFraming) -> str:
     if framing.fit_mode == "fill":
         return "Fill frame"
@@ -75,6 +100,10 @@ def photo_layout_label(framing: PhotoFraming) -> str:
         "black": "Black",
     }[framing.matte]
     return f"Whole photo · {background}"
+
+
+def photo_date_label(value: date | None) -> str | None:
+    return f"{value.day} {value:%b %Y}" if value else None
 
 
 def rotation_interval_label(seconds: int) -> str:
@@ -102,8 +131,13 @@ def create_app(
     album_change = AlbumChangeJob(configuration)
     if not is_demo:
         runtime.initialise_display()
-    templates = Jinja2Templates(directory=package / "templates")
-    templates.env.globals["ui_revision"] = ui_asset_revision(package / "static")
+    templates = Jinja2Templates(
+        directory=package / "templates",
+        # Source-checkout previews can rebuild assets without restarting the app.
+        context_processors=[
+            lambda _request: {"ui_revision": ui_asset_revision(package / "static")}
+        ],
+    )
 
     if is_demo:
 
@@ -126,6 +160,18 @@ def create_app(
         runtime.refresh_lifecycle()
 
     app = FastAPI(title="Photoframe", version=__version__)
+
+    @app.get("/static/vendor/maplibre/maplibre-gl-worker.mjs", include_in_schema=False)
+    def map_worker() -> FileResponse:
+        return FileResponse(
+            package / "static/vendor/maplibre/maplibre-gl-worker.mjs",
+            media_type="text/javascript",
+            headers={
+                "Content-Security-Policy": MAP_CONNECTION_POLICY,
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
     app.mount("/static", StaticFiles(directory=package / "static"), name="static")
     app.state.runtime = runtime
     app.state.album_change = album_change
@@ -165,7 +211,16 @@ def create_app(
             return await call_next(request)
 
         if not request.url.path.startswith(
-            ("/api/updates/", "/api/activity", "/updates", "/settings", "/health", "/static/")
+            (
+                "/api/updates/",
+                "/api/activity",
+                "/updates",
+                "/settings",
+                "/health",
+                "/static/",
+                "/diagnostics",
+                "/partials/diagnostics",
+            )
         ):
             try:
                 with runtime.maintenance_gate.operation():
@@ -174,15 +229,27 @@ def create_app(
                 return JSONResponse({"message": str(exc)}, status_code=503)
         return await admitted_request()
 
+    @app.middleware("http")
+    async def record_unexpected_request_failure(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            runtime.diagnostics.record("request.failed", exc)
+            raise
+
     worker = RefreshWorker(runtime.refresh_lifecycle, runtime.record_worker_failure)
 
     @app.on_event("startup")
     def start_refresh_worker() -> None:
+        runtime.diagnostics.record("app.started")
+        runtime.set_button_handler(configuration.press_button)
         worker.start()
 
     @app.on_event("shutdown")
     def stop_refresh_worker() -> None:
+        runtime.set_button_handler(None)
         worker.stop()
+        runtime.diagnostics.record("app.stopped")
 
     def workspace_context(
         request: Request, notice: str | None = None, error: str | None = None
@@ -201,6 +268,7 @@ def create_app(
             except (ProviderError, RuntimeError) as exc:
                 error = str(exc)
                 runtime.loaded = True
+        render_state = configuration.current_render_state(current)
         settings, albums, photos = runtime.workspace_snapshot()
         current_album_available = bool(
             settings.frame.album_id and any(album.id == settings.frame.album_id for album in albums)
@@ -208,16 +276,23 @@ def create_app(
         eligibility = runtime.photo_eligibility(settings.frame, photos)
         eligible = eligibility.eligible
         selection = active_selection(eligible, settings.frame, current)
+        hold = settings.refresh_status.photo_hold
+        active_hold = hold if hold and hold.active(current) else None
+        resume_label = None
+        if active_hold and active_hold.resume_at:
+            local_resume = active_hold.resume_at.astimezone(ZoneInfo(settings.device.timezone))
+            resume_label = local_resume.strftime("%d %b %Y, %H:%M:%S %Z")
         automatic_next = next_occurrence(settings.frame, settings.device.timezone, current)
         selection.next_change_at = automatic_next.due_at
-        render_state = configuration.current_render_state(current)
         selected_photo = runtime.photo(runtime.preview_id())
         rendered_photo = runtime.photo(
             runtime.renderer.rendered_photo_id() or settings.refresh_status.last_rendered_photo_id
         )
         if not rendered_photo:
             rendered_photo = runtime.preserved_display_photo()
-        snapshot_photo = runtime.displayed_snapshot_photo()
+        display_snapshot = runtime.displayed_snapshot(settings)
+        snapshot_photo = display_snapshot.photo if display_snapshot else None
+        display_metadata = snapshot_photo.metadata if snapshot_photo else None
         displayed_photo = snapshot_photo or rendered_photo
         render_photo = runtime.photo(render_state.photo_id)
         completion_age_seconds = (
@@ -250,7 +325,8 @@ def create_app(
             displayed_photo.id if displayed_photo else None,
         )
         scheduled_transition_soon = bool(
-            seconds_until_change is not None
+            not active_hold
+            and seconds_until_change is not None
             and seconds_until_change <= 60
             and following_photo
             and (not displayed_photo or following_photo.id != displayed_photo.id)
@@ -314,7 +390,16 @@ def create_app(
             "unsupported_count": eligibility.unsupported,
             "selection": selection,
             "displayed_photo": displayed_photo,
-            "display_snapshot_available": snapshot_photo is not None,
+            "active_hold": active_hold,
+            "resume_label": resume_label,
+            "hold_revision": settings.refresh_status.display_snapshot_token
+            or settings.refresh_status.last_rendered_photo_id,
+            "display_snapshot_available": display_snapshot is not None,
+            "displayed_revision": display_snapshot.revision if display_snapshot else None,
+            "displayed_date_label": photo_date_label(
+                display_metadata.photo_date if display_metadata else None
+            ),
+            "display_scope": settings.frame.photo_scope,
             "selected_photo": selected_photo,
             "render_photo": render_photo,
             "next_photo": following_photo,
@@ -338,9 +423,7 @@ def create_app(
             "next_request_id": secure_random.token_urlsafe(18),
             "render_phases": phases,
             "RenderPhase": RenderPhase,
-            "next_change": schedule_label(
-                selection.next_change_at, settings.device.timezone, current
-            ),
+            "next_change": rotation_label(settings, automatic_next.due_at, current),
             "schedule_summary": (
                 f"Every {rotation_interval_label(settings.frame.rotation_seconds)}"
                 if settings.frame.schedule_mode == ScheduleMode.INTERVAL
@@ -389,13 +472,26 @@ def create_app(
         request: Request, notice: str | None = None, error: str | None = None
     ) -> HTMLResponse:
         section = request.headers.get("x-settings-section") or request.query_params.get("section")
+        button_post = request.url.path == "/hardware/buttons"
+        if button_post:
+            section = "hardware"
         view = requested_view(request)
         if section in {"provider", "hardware", "advanced"}:
             settings = repository.load()
             context = {
                 "settings": settings,
-                "notice": notice,
-                "error": error,
+                "notice": None if button_post else notice,
+                "error": None if button_post else error,
+                "button_status": runtime.button_status(),
+                "button_assignments": settings.device.buttons.model_dump(mode="json"),
+                "button_actions": {
+                    ButtonAction.NEXT: "Next photo",
+                    ButtonAction.PREVIOUS: "Previous photo",
+                    ButtonAction.RANDOM: "Random photo",
+                    ButtonAction.OFF: "Off",
+                },
+                "button_notice": notice if button_post else None,
+                "button_error": error if button_post else None,
                 "credential_saved": secrets.exists(),
                 "demo_mode": is_demo,
                 "network_address": settings.network.display_address,
@@ -403,6 +499,8 @@ def create_app(
                     f"{'This device only' if settings.network.access == NetworkAccess.DEVICE_ONLY else 'Local network'}"
                     f" · {settings.network.protocol.value.upper()} · {settings.network.port}"
                 ),
+                "diagnostic_events": runtime.diagnostics.recent(),
+                "diagnostic_storage_error": runtime.diagnostics.storage_error,
             }
         else:
             context = workspace_context(request, notice=notice, error=error)
@@ -415,6 +513,7 @@ def create_app(
             request,
             "_workspace.html",
             context,
+            headers={"Cache-Control": "no-store"} if section == "advanced" else None,
         )
 
     def render_operation_id(request: Request) -> str | None:
@@ -429,16 +528,26 @@ def create_app(
     def index(request: Request) -> HTMLResponse:
         settings = repository.load()
         view = "photos" if request.url.path == "/photos" else "frame"
-        occurrence = next_occurrence(settings.frame, settings.device.timezone, datetime.now(UTC))
+        current = datetime.now(UTC)
+        occurrence = next_occurrence(settings.frame, settings.device.timezone, current)
         return templates.TemplateResponse(
             request,
             "index.html",
             {
                 "initial_settings": settings,
-                "initial_next_change": schedule_label(occurrence.due_at, settings.device.timezone),
+                "initial_next_change": rotation_label(settings, occurrence.due_at, current),
                 "view": view,
                 "version": __version__,
             },
+            headers={
+                "Referrer-Policy": "same-origin",
+                "Content-Security-Policy": (
+                    f"{MAP_CONNECTION_POLICY}; img-src 'self' data: blob: {MAP_TILE_ORIGIN}; "
+                    "worker-src 'self'"
+                ),
+            }
+            if view == "frame"
+            else None,
         )
 
     @app.get("/ui/showcase", response_class=HTMLResponse)
@@ -471,9 +580,102 @@ def create_app(
     def workspace_partial(request: Request) -> HTMLResponse:
         return workspace(request)
 
+    @app.get("/partials/diagnostics", response_class=HTMLResponse)
+    def diagnostics_partial(request: Request, level: str = "all") -> HTMLResponse:
+        return templates.TemplateResponse(
+            request,
+            "_diagnostics.html",
+            {
+                "diagnostic_events": runtime.diagnostics.recent(failures_only=level == "errors"),
+                "diagnostic_storage_error": runtime.diagnostics.storage_error,
+                "diagnostic_level": "errors" if level == "errors" else "all",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/diagnostics/download")
+    def diagnostics_download() -> Response:
+        return Response(
+            runtime.diagnostics.text(),
+            media_type="text/plain",
+            headers={
+                "Content-Disposition": 'attachment; filename="photoframe-diagnostics.txt"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def frame_status(request: Request, *, hold_error: str | None = None) -> HTMLResponse:
+        context = workspace_context(request)
+        context["hold_error"] = hold_error
+        return templates.TemplateResponse(
+            request,
+            "_frame_status.html",
+            context,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/partials/frame-status", response_class=HTMLResponse)
     def frame_status_partial(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "_frame_status.html", workspace_context(request))
+        return frame_status(request)
+
+    @app.post("/photo/hold", response_class=HTMLResponse)
+    async def hold_photo(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            await run_in_threadpool(
+                configuration.hold_photo,
+                str(form.get("revision", "")),
+                str(form.get("duration", "")),
+                str(form.get("resume_at", "")),
+                str(form.get("timezone", "")),
+            )
+        except ValueError as exc:
+            return HTMLResponse(
+                escape(str(exc)),
+                headers={"HX-Retarget": "#photo-hold-error", "HX-Reswap": "innerHTML"},
+            )
+        response = await run_in_threadpool(frame_status, request)
+        response.headers["HX-Trigger-After-Settle"] = "photoHoldChanged"
+        return response
+
+    @app.post("/photo/resume", response_class=HTMLResponse)
+    async def resume_rotation(request: Request) -> HTMLResponse:
+        form = await request.form()
+        error = None
+        try:
+            await run_in_threadpool(configuration.resume_rotation, str(form.get("started_at", "")))
+        except ValueError as exc:
+            error = str(exc)
+        response = await run_in_threadpool(frame_status, request, hold_error=error)
+        response.headers["HX-Trigger-After-Settle"] = "photoHoldChanged"
+        return response
+
+    @app.get("/partials/photo-details", response_class=HTMLResponse)
+    def photo_details(request: Request, revision: str) -> HTMLResponse:
+        headers = {"Cache-Control": "no-store"}
+        settings = repository.load()
+        snapshot = runtime.displayed_snapshot(settings)
+        if not snapshot or snapshot.revision != revision:
+            return HTMLResponse(
+                "The frame changed. Open Photo details again.", status_code=409, headers=headers
+            )
+        photo = snapshot.photo
+        metadata = photo.metadata
+        return templates.TemplateResponse(
+            request,
+            "_photo_details.html",
+            {
+                "photo": photo,
+                "show_photo_location": settings.frame.show_photo_location,
+                "photo_date_label": photo_date_label(metadata.photo_date if metadata else None),
+                "photo_time_label": (
+                    metadata.photo_time.strftime("%H:%M")
+                    if metadata and metadata.photo_time is not None
+                    else None
+                ),
+            },
+            headers=headers,
+        )
 
     @app.get("/partials/render-status", response_class=HTMLResponse)
     def render_status_partial(request: Request) -> HTMLResponse:
@@ -505,6 +707,18 @@ def create_app(
             return workspace(request, notice=notice)
         except (ProviderError, ValueError, RuntimeError) as exc:
             return workspace(request, error=str(exc))
+
+    @app.post("/hardware/buttons", response_class=HTMLResponse)
+    async def save_buttons(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            assignments = ButtonAssignments.model_validate(
+                {letter: form.get(f"button_{letter}") for letter in ButtonAssignments.model_fields}
+            )
+        except ValueError:
+            return workspace(request, error="Choose a valid action for every button.")
+        notice = await run_in_threadpool(configuration.save_buttons, assignments)
+        return await run_in_threadpool(workspace, request, notice=notice)
 
     @app.post("/hardware", response_class=HTMLResponse)
     async def save_hardware(request: Request) -> HTMLResponse:
@@ -658,17 +872,22 @@ def create_app(
             return await run_in_threadpool(workspace, request, error=str(exc))
 
     @app.get("/photos/displayed")
-    def displayed_snapshot() -> Response:
-        try:
-            if runtime.displayed_snapshot_photo() is None:
-                return Response(status_code=404)
-            return Response(
-                runtime.display_snapshot_path.read_bytes(),
-                media_type="image/png",
-                headers={"Cache-Control": "no-store"},
-            )
-        except OSError:
+    def displayed_snapshot(revision: str | None = None) -> Response:
+        png = runtime.displayed_snapshot_png(revision)
+        if png is None:
             return Response(status_code=404)
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/photo/information", response_class=HTMLResponse)
+    async def save_photo_information(request: Request) -> HTMLResponse:
+        form = await request.form()
+        location_enabled = form.get("show_photo_location") == "on"
+        await run_in_threadpool(
+            repository.update,
+            lambda settings: setattr(settings.frame, "show_photo_location", location_enabled),
+        )
+        message = "Photo locations are shown" if location_enabled else "Photo locations are hidden"
+        return await run_in_threadpool(workspace, request, notice=message)
 
     @app.get("/photos/{photo_id}/prepared")
     def prepared_photo(
@@ -681,6 +900,7 @@ def create_app(
             image = runtime.prepare_photo(photo_id, framing, preview=True)
             try:
                 output = BytesIO()
+                image.info.clear()
                 image.save(output, format="PNG")
                 return Response(
                     output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"}
@@ -754,8 +974,9 @@ def create_app(
             frame.daily_time = str(form.get("daily_time", "03:00"))
             frame.weekly_day = int(str(form.get("weekly_day", "0")))
             frame.weekly_time = str(form.get("weekly_time", "03:00"))
-            occurrence = next_occurrence(frame, settings.device.timezone, datetime.now(UTC))
-            return HTMLResponse(schedule_label(occurrence.due_at, settings.device.timezone))
+            current = datetime.now(UTC)
+            occurrence = next_occurrence(frame, settings.device.timezone, current)
+            return HTMLResponse(rotation_label(settings, occurrence.due_at, current))
         except (TypeError, ValueError):
             return HTMLResponse("Check the schedule values.", status_code=422)
 
@@ -788,10 +1009,12 @@ def create_app(
                 if size == "preview"
                 else provider.thumbnail(photo_id)
             )
+            if provider is not runtime.demo_provider:
+                content, media_type = public_rendition(content)
             return Response(
                 content, media_type=media_type, headers={"Cache-Control": "private, max-age=300"}
             )
-        except ProviderError as exc:
+        except (ProviderError, ImageProcessingError) as exc:
             return Response(str(exc), status_code=502, media_type="text/plain")
 
     @app.get("/health/live")
