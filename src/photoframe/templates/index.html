@@ -27,6 +27,7 @@
   <script src="/static/update-status.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>
   {% if settings_section == 'updates' %}<script src="/static/updates.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>{% endif %}
   <script src="/static/thumbnails.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>
+  {% if active_nav == 'photos' %}<script src="/static/mosaic.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>{% endif %}
   <script src="/static/tab-identity.js?v={{ version }}&amp;rev={{ ui_revision }}"></script>
   <script src="/static/vendor/htmx-2.0.4.min.js" defer></script>
   {% if active_nav == 'frame' %}<script src="/static/photo-details.js?v={{ version }}&amp;rev={{ ui_revision }}" defer></script>

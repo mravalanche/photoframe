@@ -173,10 +173,18 @@ icon link with the full status in its accessible label; ordinary idle status sta
 
 ## Photo gallery
 
-The Photos gallery uses compact 4:3 thumbnails: three columns on phones, four from 640px,
-and five from 1024px. The shared neutral fit badge uses compact “Whole” / “Fill” labels at the bottom-left;
-confirmed “On frame” state uses an info badge at the top-left. Filenames remain in each
-button's accessible name and title, and in the editor, without a visible gallery caption.
+The Photos mosaic shows the original thumbnail in its own orientation. Two landscape
+photos can stack beside a portrait, with other shapes sharing rows. Reserve space from
+album dimensions and use the decoded thumbnail to correct missing or rotated dimensions.
+Keep the whole image visible even for extreme panoramas. Preserve DOM and keyboard order,
+lazy loading, and a usable grid if the mosaic script is unavailable.
+
+A green lower edge with a filled-corners icon means Fill. An amber edge with an inset-photo
+icon means Whole. Repeat both icons with text in the key above the mosaic. Use the effective
+saved layout, including inherited defaults, and keep the confirmed “On frame” badge distinct
+at the top left. Include filenames, framing source and the whole-photo background in the
+accessible name and tooltip. The frame preview shows the actual output, including cropping
+or a Soft photo, Colour wash, White or Black background.
 
 Photos and Frame use their destination name as the main heading, with a quiet `Album · name`
 subtitle. The editor uses one flat surface, a compact sticky “Photo preview” heading and one 44px corner X.

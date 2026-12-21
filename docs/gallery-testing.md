@@ -1,12 +1,11 @@
 # Gallery feature-branch testing
 
-The `feature/photos-gallery` branch combines the gallery implementation with the app
-diagnostics already integrated into `develop`. Keep this branch separate from `develop`
-until the interactive review is complete. It is not a signed Pi release.
+Use the local demo to review the Photos mosaic, framing and hidden-photo recovery.
+The demo keeps its settings separate from a live frame.
 
 ## Start the standalone app later
 
-From the feature-branch checkout:
+From the project checkout:
 
 ```sh
 uv sync --frozen --all-groups
@@ -33,11 +32,12 @@ a service or leave a server running.
 
 ## Interactive walkthrough
 
-1. Open Photos at desktop and phone widths. Each image opens the existing framing modal;
-   a small fit pill overlays each compact thumbnail. Check the full
-   accessible filename, keyboard focus and touch targets. Confirm the sole corner X stays visible while scrolling, and backdrop clicks dismiss the editor.
-2. Change whole-photo/fill and background options. Save framing, close and reopen the
-   modal, and check that the choice and gallery pill agree. Use Show now with the
+1. Open Photos at desktop and phone widths. Confirm portraits and landscapes retain their
+   proportions as the mosaic reflows. Check the framing key and corner icons in both themes.
+   Open a thumbnail and check the full accessible filename, keyboard focus and touch targets. Confirm the sole corner X stays visible while scrolling, and backdrop clicks dismiss the editor.
+2. Try Fill frame and Whole photo with Soft photo, Colour wash, White and Black.
+   Save framing, close and reopen the modal. Confirm the preview, saved background and
+   green Fill or amber Whole marker agree. Use Show now with the
    simulator and check the distinct On frame now badge.
 3. Hide a photo, use Undo, then hide and restore it from hidden-photo recovery. Check
    default and bulk layouts, and open all disclosures and menus without horizontal page
