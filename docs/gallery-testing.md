@@ -1,15 +1,15 @@
-# Gallery feature-branch testing
+# Standalone demo and gallery checks
 
 Use the local demo to review the Photos mosaic, framing and hidden-photo recovery.
 The demo keeps its settings separate from a live frame.
 
-## Start the standalone app later
+## Start the standalone demo
 
 From the project checkout:
 
 ```sh
-uv sync --frozen --all-groups
-uv run python scripts/run_standalone.py
+uv sync --locked --no-dev
+uv run --no-sync python scripts/run_standalone.py
 ```
 
 Open <http://127.0.0.1:8765/photos> on the machine running the app. The launcher binds only
@@ -27,8 +27,7 @@ non-empty directory without its standalone marker.
 
 Use `--port 8766` if the default port is occupied. For a fresh session, choose a new empty
 directory with `--data-dir /tmp/photoframe-gallery-review`. Stop the foreground app with
-Ctrl+C. Starting it later is a separate action; preparing this branch does not install
-a service or leave a server running.
+Ctrl+C.
 
 ## Interactive walkthrough
 
@@ -46,14 +45,13 @@ a service or leave a server running.
 5. Open Settings → Advanced & recovery → Activity & diagnostics. Refresh, filter and
    download the log. Stop and restart the standalone app and confirm history remains.
 
-The demo can validate navigation, framing workflows and diagnostics interaction. It
-cannot validate real Inky output, Wi-Fi disconnection/recovery or a physical reboot soak.
-The documented signed Develop channel becomes available after reviewed integration;
-see [managed updates](managed-updates.md#signed-develop-channel).
+Use the demo for navigation, framing and diagnostics. Test physical output,
+Wi-Fi recovery and reboots on a [Raspberry Pi with an Inky panel](../release/README.md#raspberry-pi-acceptance-drill).
 
 ## Automated verification
 
 ```sh
+uv sync --locked --all-groups
 uv run poe check
 npm ci
 npx playwright install chromium
