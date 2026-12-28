@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.1](https://github.com/mravalanche/photoframe/compare/v2.1.0...v2.1.1) (2026-12-28)
+
+
+### Documentation
+
+* overhaul Photoframe setup and operating guides ([44c9b23](https://github.com/mravalanche/photoframe/commit/44c9b235e8f3ae1fb4270c7b49c73e0bfabb3525))
+* overhaul Photoframe setup and operating guides ([ec086bc](https://github.com/mravalanche/photoframe/commit/ec086bce9ffe7018b346dba2b9dbc2d1151ba2b4))
+* promote Photoframe documentation overhaul ([d03a5a1](https://github.com/mravalanche/photoframe/commit/d03a5a1e5a784c3a2cca2cea036635a317dded9b))
+
 ## [2.1.0](https://github.com/mravalanche/photoframe/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 
