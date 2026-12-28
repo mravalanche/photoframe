@@ -30,7 +30,7 @@ a warning. A successful later write restores persistence. Unreadable/corrupt
 history produces a warning and is replaced when a new event is recorded.
 
 The app's existing LAN/device access setting also controls access to these logs;
-there is no separate diagnostics login. See the [security model](../PROJECT.md#security-model-and-limitations).
+there is no separate diagnostics login. See the [security model](operations.md#security-model-and-limitations).
 
 ## When the frame stops responding
 
@@ -41,8 +41,7 @@ shutdown is a clue, not proof of the cause. The history starts with the version
 that introduces diagnostics; it cannot recover earlier incidents.
 
 After reconnecting, first download the app history. If it ends without explaining
-the failure, collect the relevant service logs on the Pi (not from the development
-VM):
+the failure, collect the relevant service logs on the Pi:
 
 ```sh
 sudo journalctl -u photoframe -u photoframe-updater --since '2 hours ago' --no-pager
@@ -93,16 +92,7 @@ needs a separately authorised administrative step. Check the event timeline and
 NetworkManager journal before choosing a fix. Do not give the app root access or
 network-change permissions merely to display diagnostics.
 
-A useful next increment would be an optional, read-only network status panel:
-interface state, current local address, cached Wi-Fi signal, and NetworkManager
-availability. It should time out quickly and work without NetworkManager on
-development hosts. Recording connection-state transitions locally would help
-explain an outage after recovery; a browser snapshot alone cannot explain why
-the Pi was unreachable earlier. SSIDs, MAC addresses and saved profiles need not
-be included in an exported app log. Automatic reconnect/reboot controls should
-remain a separate decision because they can interrupt remote access.
-
-References:
+## References
 
 - [Raspberry Pi networking configuration](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-networking)
 - [Raspberry Pi remote-access network information](https://www.raspberrypi.com/documentation/computers/remote-access.html)

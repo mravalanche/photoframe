@@ -6,19 +6,14 @@ installations can download and verify a release, then apply it with an explicit
 **Apply & restart** confirmation. Checks run weekly with jitter and can be disabled;
 they never download or install automatically.
 
-## First release and supported device
+## Requirements
 
-The production public signing key is pinned in this branch; see
-[release signing setup](../release/README.md) for its fingerprint and release controls.
-The first stable managed release is
-[v1.4.0](https://github.com/mravalanche/photoframe/releases/tag/v1.4.0).
-The owner reported a successful update, scheduled render, restart, and manual rollback
-on a Pi Zero 2 W with a 7-inch Inky Impression v1. The wider drill below has not been
-reported as passed; the owner explicitly approved shipping v1.4.0 with that gap recorded.
-v1.2.0 and v1.2.1 remain source/manual releases and cannot bootstrap this
-updater. Missing or invalid signatures fail closed.
+Use the [official releases page](https://github.com/mravalanche/photoframe/releases)
+to find a release with both its ARM64 archive and signed manifest. Stable managed
+archives start at v1.4.0. Check the [signing guide](../release/README.md) for the
+pinned public key fingerprint.
 
-The first managed target is **Linux ARM64, glibc 2.36 or newer, CPython 3.12**
+The supported managed target is **Linux ARM64, glibc 2.36 or newer, CPython 3.12**
 (64-bit Raspberry Pi OS Bookworm or compatible). Install a root-owned Python 3.12
 with its `venv`/`ensurepip` support first; the system Python on your Pi may be a
 different version. A user-writable uv interpreter is unsuitable for the root
@@ -38,10 +33,14 @@ the official release. Obtain the reviewed `release/update-signing-key.pem` throu
 an independently trusted checkout and compare its fingerprint. A key downloaded
 beside a bundle is not an independent trust anchor.
 
-From a reviewed checkout containing this feature and its installed dependencies:
+Run the bootstrap from a reviewed checkout with its dependencies installed.
+Replace the paths and `pi` below. The first Python path runs the bootstrap.
+For a checkout installed by `scripts/install.sh`, it is typically
+`DATA_DIR/venv/bin/python`. The separate `--python` path must point to
+the root-owned CPython 3.12 interpreter for the managed app and helper.
 
 ```bash
-sudo /path/to/checkout/.venv/bin/python -m photoframe.updater.bootstrap \
+sudo /path/to/source-environment/bin/python -m photoframe.updater.bootstrap \
   --user pi --data-dir /path/to/existing/data \
   --python /usr/bin/python3.12 \
   --bundle /path/to/photoframe-VERSION-linux-aarch64.tar.gz \
@@ -74,8 +73,7 @@ ordinary app updates cannot silently replace the trust anchor or privileged help
 ## Routine use and failure handling
 
 Open **Settings → Software updates** and choose **Check now**. Review the release notes,
-choose **Download & verify**, then **Apply &
-restart**. Applying waits for application work and the physical display to become
+choose **Download & verify**, then **Apply & restart**. Applying waits for application work and the physical display to become
 idle; a busy frame leaves the current version running. Other writes are temporarily
 rejected while activation is underway.
 
@@ -124,38 +122,6 @@ local token is available to the app account, so a compromised app process can
 request official signed operations but cannot supply arbitrary privileged code.
 Root-owned paths and their ancestors must never be writable by the app account.
 
-## Required Raspberry Pi acceptance drill
-
-Record exact commit, bundle digest, OS, Python version, Pi model and Inky panel.
-Use a backed-up test frame, a valid signed candidate and a deliberately unhealthy
-signed test candidate from an isolated test signing identity. Never publish test
-keys or broken artifacts to the production channel.
-
-1. Migrate a working source installation with configured album, credentials, TLS,
-   schedule anchor and next due time. Verify these persist, the displayed image is
-   unchanged, the reported version matches the installed wheel, and both services
-   survive reboot. Confirm the app cannot write immutable slots or helper files.
-2. Check manually and with simulated weekly due time; turn checks off. Disconnect
-   networking and confirm the cached authenticated release and clear offline state.
-   No check may stage or restart the app.
-3. Reject a wrong-key/wrong-repository manifest, corrupted archive, a develop build on the stable channel,
-   downgrade, traversal archive and low-disk stage without affecting the app.
-4. Start an Inky render, then request an update from two browsers. Verify safe busy
-   handling, one operation only, responsive status, and rejection of concurrent writes.
-5. Apply a healthy candidate. Confirm version-bound readiness over both HTTP and
-   configured HTTPS, reconnect, retained previous slot, unchanged credentials/TLS,
-   and the next scheduled photo render at the expected time.
-6. Apply the unhealthy candidate. Confirm exactly one automatic rollback, restored
-   settings ownership/mode, old version health and clear browser diagnostics.
-7. Interrupt helper execution during download, installation, switching and rollback.
-   Reboot and verify recoverable state or a clear manual-recovery failure, never a
-   restart loop or silent success. Exercise the documented original-install recovery.
-8. Soak scheduled refresh/render and reboot behavior on the exact develop revision
-   before promoting that revision to main. Record failures and fixes in the PR.
-
-Automated tests simulate these failure boundaries and Linux systemd commands;
-they do not replace this physical Pi/Inky acceptance drill.
-
 ## Signed develop channel
 
 Stable is the default. Managed frames can explicitly choose **Develop — testing builds**
@@ -175,28 +141,6 @@ Version ordering is `1.2.1 < 1.3.0.dev1 < 1.3.0.dev2 < 1.3.0`. To leave Develop,
 select Stable and install its release when it is newer. Choosing Stable does not install
 an older version; use Restore previous version only when that retained slot is suitable.
 
-### Cutting a develop candidate
-
-1. Merge the reviewed change into develop and wait for Tests to pass on the exact commit.
-2. Choose an unused version for the next stable version, such as `1.3.0.dev1`.
-3. Create an immutable `v1.3.0.dev1` tag at that exact develop commit and publish it as a
-   GitHub **prerelease**, with `--latest=false`. Never move or reuse a published tag.
-4. The Managed release bundle workflow checks develop ancestry, stamps that version into
-   the package, local-project lock entry and build-only release metadata without changing dependencies, runs the quality
-   gate on ARM64, builds its offline wheelhouse, and signs the assets. Approve the protected
-   `managed-releases` environment for the reviewed tag if prompted.
-5. Wait for the archive, `photoframe-manifest.json`, and `SHA256SUMS`. Verify the manifest
-   with the independently pinned public key and confirm its exact commit and bundle digest.
-   Only then is the candidate installable. A failed candidate gets a new version if code changes.
-
-Example, after replacing COMMIT with the reviewed green develop commit:
-
-```bash
-git tag v1.3.0.dev1 COMMIT
-git push origin v1.3.0.dev1
-gh release create v1.3.0.dev1 --verify-tag --prerelease --latest=false   --title "Develop 1.3.0.dev1" --notes-file candidate-notes.md
-```
-
 ### First frame installation
 
 The first develop candidate still needs the one-time migration above. Use a reviewed
@@ -211,9 +155,8 @@ The independent helper must include this channel support; merely replacing an ol
 cannot upgrade a privileged helper. No managed release predates the introduction of this
 channel. Any manually provisioned earlier helper needs an explicit administrator migration.
 
-For future candidates, validate startup, existing settings, album switching, scheduled render,
-and reboot on the physical frame. Exercise download/apply and retained-version rollback.
-Complete the remaining failure-injection checks above before claiming full physical acceptance.
+Testing a candidate for promotion includes the
+[device acceptance drill](../release/README.md#raspberry-pi-acceptance-drill).
 
 ### Advanced release selection
 

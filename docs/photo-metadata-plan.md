@@ -1,9 +1,11 @@
 # Displayed photo metadata and location plan
 
+These are design notes from before implementation. For current controls, see
+[View photo details and location](using-photoframe.md#view-photo-details-and-location).
+
 The implementation uses the web Frame view on phones and desktops, an opt-in local location
 display, and an in-app OpenFreeMap popup with the exact pin drawn in the browser. The Inky
-caption and external map link below were considered during planning. See the
-[user guide](../README.md#basic-configuration) for the feature as implemented.
+caption and external map link below were considered during planning.
 
 Show the photo's date below its filename in the **On frame** card. Give viewers access to the
 available time, camera and dimensions through **Photo details**. A frame owner can enable location
@@ -158,7 +160,7 @@ access is enabled. Document this next to the setting. Keep coordinates in owner-
 the explicit, current-photo details response while location is enabled. Ordinary page HTML, polling,
 images, diagnostics, exports and logs should carry zero precise GPS data. For requests made while
 location is off, the details response includes only the non-location fields.
-[Photoframe security model](../PROJECT.md#security-model-and-limitations)
+[Photoframe security model](operations.md#security-model-and-limitations)
 
 ## Implementation and verification
 
