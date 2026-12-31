@@ -215,7 +215,10 @@ orientation, converts to RGB, and resizes to the panel dimensions. **Fill frame*
 uses a centred crop. **Show whole photo** fits the image over the selected
 background. The display driver handles the panel palette.
 
-Immich responses are capped at 32 MiB and albums at 20,000 photos. Photoframe
+Immich responses are capped at 32 MiB. The collection accepts up to 20,000
+unique photos and 100,000 album memberships. A photo in three albums counts
+once towards the first limit and three times towards the second. If preparation
+exceeds either limit, select fewer albums. Photoframe
 downsamples large JPEGs before decoding, and uses the provider preview when
 available for images it cannot decode at full size, including unsupported HEIC
 originals. Images the renderer cannot prepare are excluded. Gallery thumbnails
@@ -228,7 +231,7 @@ Under **Settings → Display hardware → Display buttons**, assign each physica
 Save button actions to apply them immediately. Assignments live in `[device.buttons]` in
 `settings.toml`. You can prepare them before connecting the panel.
 
-Next and previous wrap around in the current album or shuffle order. Random skips the current
+Next and previous wrap around in the combined album or shuffle order. Random skips the current
 photo and leaves the shuffle order intact. Like the web Next photo control, navigation requires
 at least two eligible photos, clears a pending preview and leaves the automatic schedule unchanged.
 Wait for the frame to be idle. Holding a button does not repeat, and presses during a refresh,
@@ -248,8 +251,10 @@ while busy and a remapped action after restart. Confirm the next automatic chang
 
 ## Monitoring, refresh and cache
 
-The unattended worker refreshes the selected catalog, prefetches orientation-eligible originals,
-and uses a bounded least-recently-used cache under `photo-cache/`. Relevant `[refresh]` settings are:
+The unattended worker refreshes the selected albums. The frame checks new
+photos one at a time, prefetches eligible images and evicts the least recently
+used images from `photo-cache/` as space runs out. Adjust these limits in
+`[refresh]` with the service stopped.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -259,8 +264,23 @@ and uses a bounded least-recently-used cache under `photo-cache/`. Relevant `[re
 | `retry_seconds` | 300 | Retry a failed refresh after five minutes |
 | `health_stale_seconds` | 7,200 | Report stale health two hours after the last success |
 
-A provider outage preserves the existing cache and schedules a retry. The persisted refresh status
-records attempts, successes, failures, cache size, scheduled render completion, and render errors.
+The prefetch count limits how many images the frame tries to keep ready. Initial
+preparation can download more to check that they decode. A replacement can use
+free cache space while it loads. It can displace the previous collection only
+after the settings change succeeds. Allow extra space for metadata, thumbnails
+and temporary files used during atomic writes.
+
+At startup, the frame loads the last matching catalogue before contacting
+Immich. It checks cached files for damage and skips missing or unusable photos.
+A damaged catalogue leaves the UI accessible. Reconnect and refresh to rebuild
+it. A timeout keeps the last good collection and schedules a retry. A successful
+refresh removes photos that have lost their last membership. If Immich denies
+account access or confirms a selected album is unavailable during refresh,
+the frame clears local photo data. Check the key, refresh the album list and
+confirm the albums you can still access.
+
+Refresh status records attempts, successes, failures, cache size, scheduled
+completion and render errors. Display history is separate from diagnostics.
 
 `GET /health` and `HEAD /health` report whether the photo-refresh and frame-render lifecycle is healthy:
 
@@ -286,23 +306,50 @@ Application state defaults to `./data`. Set `PHOTOFRAME_DATA_DIR` before startin
 service to choose another location. The Pi installer passes its selected data directory explicitly and puts its Python
 environment under `venv/` there.
 
-The directory contains:
+The data directory holds the following files.
 
-- `settings.toml`: human-readable, validated application configuration, including `[network]`;
-- `.secret-key` and `secrets.bin`: the local Fernet key and encrypted Immich API key;
-- `photo-cache/`: bounded provider originals and cache metadata;
-- `diagnostics.json`: bounded app event history, retained across restarts;
-- `tls/photoframe-local.crt` and `tls/photoframe-local.key`: automatic HTTPS material, when used;
-  and
-- runtime refresh and render status persisted as part of `settings.toml`.
+- `settings.toml` stores settings, the schedule, refresh status, shuffle
+  progress and the latest 50 display events.
+- `.secret-key` and `secrets.bin` hold the local Fernet key and encrypted Immich API key.
+- `photo-cache/` holds originals or fallback previews and integrity information.
+- `catalog-<digest>.json` holds versioned memberships and rendering details.
+  It excludes credentials, place names and coordinates. Location can still
+  exist in original files and the private settings for the displayed photo.
+- `displayed-photo.png` holds the panel preview and `display-history/` holds
+  small thumbnails for up to 50 successful displays.
+- `diagnostics.json` retains a bounded log of app events across restarts.
+- `tls/photoframe-local.crt` and `tls/photoframe-local.key` hold the automatic
+  HTTPS certificate and private key when used.
 
 Settings and secrets are written atomically and made owner-readable/writable where supported.
 The installer additionally creates the data directory with mode `0700`. Hand edits to
 `settings.toml` are validated on the next load; restart Photoframe after an offline edit.
 
 **Settings → Advanced & recovery → Reset Photoframe** restores application and listener settings to defaults, removes the stored provider
-credential and downloaded photo cache, and clears runtime selection. If the listener changes, the
+credential, cached photos, catalogue, panel preview and display history, and clears runtime selection. If the listener changes, the
 server returns to HTTP on `127.0.0.1:8000` and restarts. An existing app-generated TLS identity is
 retained under `tls/` and can be reused if automatic HTTPS is enabled again. Operational
 diagnostics history is also retained; see [diagnostics and connectivity](diagnostics.md)
 for its contents, retention limits and troubleshooting steps.
+
+## Back up, upgrade and roll back
+
+Before the first start on this version, stop Photoframe. For a systemd
+installation use `sudo systemctl stop photoframe`. Take a private backup of
+the **whole data directory**, including hidden files, with ownership and
+permissions preserved. Keep the matching application version and any supplied
+TLS files. The backup contains photos, the encrypted API key and the key to
+decrypt it. Protect it like the frame itself.
+
+The first load replaces the legacy `album_id` and `album_name` with one entry
+in `frame.albums` and saves schema version 3 atomically. Reopening the file
+leaves the migration in place. Credentials, hidden and framing choices,
+schedule anchor, completed slots, pause, current photo and valid shuffle
+progress carry over. Allow one successful online refresh to build the local
+catalogue before relying on an offline restart.
+
+To roll back, stop the app again and set aside the upgraded data. Restore the
+matching earlier application and **complete** pre-upgrade backup together.
+Check ownership and access before restarting. Avoid running an older version
+against upgraded settings or combining keys and data from different backups.
+Changes since the backup will be absent from the restored frame.

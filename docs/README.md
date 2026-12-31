@@ -7,7 +7,7 @@ the documentation at its Git tag.
 
 ## Run a frame
 
-- [Albums, schedules, layouts and photo details](using-photoframe.md)
+- [Albums, schedules, offline playback and recent photos](using-photoframe.md)
 - [Raspberry Pi setup, HTTPS, display buttons and data](operations.md)
 - [Managed installation, updates and recovery](managed-updates.md)
 - [Diagnostics, service logs and Wi-Fi](diagnostics.md)
