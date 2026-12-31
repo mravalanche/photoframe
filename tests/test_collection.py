@@ -121,3 +121,12 @@ def test_union_and_rejected_replacements(tmp_path):
     client = TestClient(app, headers={"Origin": "http://testserver"})
     for invalid in ([], [None], ["a", []], "a"):
         assert client.post("/api/album/select", json={"album_ids": invalid}).status_code == 409
+
+
+def test_shared_memberships_are_bounded(monkeypatch):
+    from photoframe.services import collection
+
+    monkeypatch.setattr(collection, "MAX_MEMBERSHIPS", 4)
+    assert len(collection.fetch_collection(Overlap(), ["a", "b"], None)) == 3
+    with pytest.raises(ProviderError, match="memberships"):
+        collection.fetch_collection(Overlap(), ["a", "b", "c"], None)

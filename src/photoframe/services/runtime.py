@@ -420,6 +420,7 @@ class Runtime:
         photos: list[Photo],
         load: AlbumLoad | None,
         *,
+        generation: int,
         retry: bool = False,
         progress: Callable[[int, int], None] | None = None,
     ) -> tuple[list[Photo], dict[str, bool]]:
@@ -451,6 +452,8 @@ class Runtime:
                 or (known and prefetch and not self.cache.intact(key))
             ):
                 with self._eligibility_lock:
+                    if generation != self.account_generation:
+                        raise AlbumLoadCancelled
                     try:
                         self._source(provider, photo.id, key, store=prefetch, evict=False)
                     except ImageProcessingError:
@@ -491,7 +494,9 @@ class Runtime:
                 if self.offline or not self.loaded:
                     self.refresh_albums()
                 photos = fetch_collection(self.provider(), settings.frame.album_ids, load)
-                eligible, verdicts = self.prepare_collection(settings, photos, load)
+                eligible, verdicts = self.prepare_collection(
+                    settings, photos, load, generation=generation
+                )
                 eligible_ids = {p.id for p in eligible}
 
                 def update(saved: AppSettings) -> None:
@@ -623,13 +628,16 @@ class Runtime:
             self.photos = prepared_catalog
             self.selected_preview_id = preview_id
 
-    def refill_after_switch(self, eligible: list[Photo]) -> None:
+    def refill_after_switch(self, eligible: list[Photo], generation: int) -> None:
         """Only after publication may the replacement displace old cache entries."""
         settings = self.repository.load()
         try:
             for photo in eligible[: settings.refresh.cache_prefetch_count]:
-                if not self.cache.intact(f"{settings.frame.photo_scope}:{photo.id}"):
-                    self.cache_photo(photo.id)
+                with self._eligibility_lock:
+                    if generation != self.account_generation:
+                        return
+                    if not self.cache.intact(f"{settings.frame.photo_scope}:{photo.id}"):
+                        self.cache_photo(photo.id)
         except (ProviderError, OSError, ImageProcessingError) as exc:
             self.offline = True
             self.record_worker_failure(exc)
@@ -866,7 +874,7 @@ class Runtime:
                 source, target_size, fit_mode=preference.fit_mode, matte=preference.matte
             )
         except ImageProcessingError:
-            self.cache.set_decodability(self._cache_key(photo_id), False)
+            self._mark_unsupported(photo_id)
             raise
         if not preview:
             with self._runtime_lock:
@@ -875,7 +883,16 @@ class Runtime:
                 )
         return prepared
 
+    def _mark_unsupported(self, photo_id: str) -> None:
+        if photo_id in self._verdicts:
+            self._verdicts[photo_id] = False
+        self.cache.set_decodability(self._cache_key(photo_id), False)
+
     def cache_photo(self, photo_id: str) -> bytes:
+        with self._eligibility_lock:
+            return self._cache_photo(photo_id)
+
+    def _cache_photo(self, photo_id: str) -> bytes:
         settings = self.repository.load()
         self.cache.set_max_bytes(settings.refresh.cache_max_bytes)
         key = f"{settings.frame.photo_scope}:{photo_id}"
@@ -885,12 +902,14 @@ class Runtime:
                 return cached
         if self.offline:
             raise ProviderError("This photo is unavailable offline. Reconnect and refresh photos.")
-        with self._eligibility_lock:
-            try:
-                return self._source(self.provider(), photo_id, key, store=True, evict=True)
-            except AccessDenied:
-                self.deny_access(settings.frame.photo_scope)
-                raise
+        try:
+            return self._source(self.provider(), photo_id, key, store=True, evict=True)
+        except ImageProcessingError:
+            self._mark_unsupported(photo_id)
+            raise
+        except AccessDenied:
+            self.deny_access(settings.frame.photo_scope)
+            raise
 
     @contextmanager
     def image_decode(self) -> Iterator[None]:
@@ -1052,16 +1071,18 @@ class Runtime:
         self.repository.update(record)
 
     def scheduled_candidate(
-        self, settings: AppSettings, eligible: list[Photo]
+        self, settings: AppSettings, eligible: list[Photo], available: set[str] | None = None
     ) -> tuple[Photo, RotationState] | None:
         status = settings.refresh_status
+        if self.offline and available is None:
+            available = self.offline_ids(settings.frame, eligible)
         return choose(
             eligible,
             settings.frame,
             status.rotation,
             self.renderer.rendered_photo_id() or status.last_rendered_photo_id,
             [event.photo_id for event in status.history],
-            available=self.offline_ids(settings.frame, eligible) if self.offline else None,
+            available=available if self.offline else None,
         )
 
     def _advance_scheduled_render(self, now: datetime | None = None) -> None:
@@ -1085,6 +1106,7 @@ class Runtime:
             occurrence is None
             or (hold and hold.resume_at and occurrence.due_at < hold.resume_at)
             or settings.refresh_status.last_attempted_schedule_key == occurrence.key
+            or settings.refresh_status.last_completed_schedule_key == occurrence.key
         ):
             return
         status = settings.refresh_status

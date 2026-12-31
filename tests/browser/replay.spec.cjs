@@ -34,7 +34,7 @@ for (const theme of ['light', 'dark']) {
       await page.goto('/photos');
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'photoframe-' + theme);
       await expect(page.locator('[data-gallery-photo]')).toHaveCount(36);
-      await expect(page.getByText('October 2026', {exact:true})).toBeVisible();
+      await expect(page.getByText('September 2026', {exact:true})).toBeVisible();
       await contained(page);
       const filter = page.getByLabel('Filter by album');
       await filter.selectOption('demo-empty');
@@ -43,6 +43,7 @@ for (const theme of ['light', 'dark']) {
       await filter.selectOption('demo-trip');
       await page.getByRole('button',{name:'Filter',exact:true}).click();
       await page.getByRole('link',{name:'Next page'}).click();
+      await expect(page.getByText('October 2026', {exact:true})).toBeVisible();
       await expect(page.getByText('Unknown date', {exact:true})).toBeVisible();
       await expect(page.locator('[data-gallery-photo]')).toHaveCount(4);
       await contained(page);

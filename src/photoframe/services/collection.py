@@ -4,6 +4,9 @@ from ..models import Album, AlbumLabel, Photo
 from ..providers import PhotoProvider, ProviderError
 from .album_load import AlbumLoad
 
+# Albums may overlap completely, so a unique-photo limit alone cannot bound memory.
+MAX_MEMBERSHIPS = 100_000
+
 
 def selection(albums: list[Album], requested: str | list[str]) -> list[AlbumLabel]:
     ids = [requested] if isinstance(requested, str) else list(dict.fromkeys(requested))
@@ -17,6 +20,7 @@ def fetch_collection(
     provider: PhotoProvider, ids: list[str], load: AlbumLoad | None
 ) -> list[Photo]:
     by_id: dict[str, Photo] = {}
+    memberships = 0
     for index, album_id in enumerate(ids, 1):
         if load:
             load.stage("loading", f"Loading album {index} of {len(ids)}")
@@ -27,4 +31,9 @@ def fetch_collection(
                 by_id[photo.id] = photo.model_copy(update={"album_ids": [album_id]})
             elif by_id[photo.id].album_ids[-1] != album_id:
                 by_id[photo.id].album_ids.append(album_id)
+            else:
+                continue
+            memberships += 1
+            if memberships > MAX_MEMBERSHIPS:
+                raise ProviderError("Too many album memberships. Choose fewer albums.")
     return list(by_id.values())

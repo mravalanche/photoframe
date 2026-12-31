@@ -355,3 +355,82 @@ def test_gallery_filters_unknown_and_edits_preserve_position(tmp_path):
     assert runtime.repository.load().frame.preference("photo-036").matte == "blur"
     body = client.get("/partials/workspace?view=photos&album=a&page=999").text
     assert "Page 3 of 3" in body and body.count("data-gallery-photo=") == 3
+
+
+def test_connection_timeout_keeps_verified_replay_access(tmp_path, monkeypatch):
+    from photoframe.web.forms import ConnectionForm
+
+    library = Library()
+    runtime, service, client = setup(tmp_path, library)
+    form = ConnectionForm("https://immich.test", "")
+    runtime.repository.update(lambda s: setattr(s.provider, "server_url", form.server_url))
+    event = tick(runtime, 1).history[0]
+    url = f"/history/{event.id}/thumbnail"
+
+    def verify():
+        raise ProviderError("temporarily unreachable")
+
+    monkeypatch.setattr(library, "validate_connection", verify)
+    with pytest.raises(ProviderError):
+        service.save_connection(form)
+    assert runtime.repository.load().verification.ok
+    assert client.get(url).status_code == 200
+
+
+def test_revoke_during_selection_prevents_stale_cache_refill(tmp_path, monkeypatch):
+    from photoframe.services.album_load import AlbumLoadCancelled
+
+    library = Library()
+    runtime, service, _ = setup(tmp_path, library)
+    original = library.list_photos
+    generation = runtime.account_generation
+
+    def revoke(album_id):
+        photos = original(album_id)
+        runtime.deny_access(runtime.repository.load().frame.photo_scope)
+        return photos
+
+    monkeypatch.setattr(library, "list_photos", revoke)
+    with pytest.raises(AlbumLoadCancelled):
+        service.select_album("c")
+    runtime.refill_after_switch(original("c"), generation)
+    assert runtime.cache.stats().files == 0
+    assert not runtime.photos
+    assert "x" not in library.requests and "y" not in library.requests
+
+
+def test_bad_source_skipped_until_explicit_retry(tmp_path, monkeypatch):
+    library = Library()
+    runtime, service, _ = setup(tmp_path, library)
+    runtime.cache.clear()
+    original = library.original
+    monkeypatch.setattr(library, "original", lambda _: (b"broken", "image/jpeg"))
+    monkeypatch.setattr(library, "render_preview", library.original)
+    settings = runtime.repository.load()
+    first, _ = runtime.scheduled_candidate(settings, runtime.photos)
+    failed = tick(runtime, 1)
+    assert not failed.history and failed.rotation == settings.refresh_status.rotation
+    assert runtime.known_unsupported(first.id)
+    monkeypatch.setattr(library, "original", original)
+    assert tick(runtime, 2).history[0].photo_id != first.id
+    service.refresh_current_album()
+    assert not runtime.known_unsupported(first.id)
+
+
+def test_schedule_admission_excludes_changes_to_cursor(tmp_path):
+    runtime, service, _ = setup(tmp_path, Library())
+    runtime.set_preview("b")
+    before = runtime.repository.load()
+    runtime._lifecycle_inflight = True
+    try:
+        for action in (
+            lambda: service.start_from_photo("a"),
+            service.start_render,
+            lambda: service.start_next_photo("race"),
+        ):
+            with pytest.raises(ValueError, match="busy"):
+                action()
+    finally:
+        runtime._lifecycle_inflight = False
+    assert runtime.repository.load() == before
+    assert not runtime.renderer.snapshot().active

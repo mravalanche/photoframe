@@ -339,7 +339,7 @@ def create_app(
             settings.frame,
             displayed_photo.id if displayed_photo else None,
         )
-        proposal = runtime.scheduled_candidate(settings, eligible)
+        proposal = runtime.scheduled_candidate(settings, eligible, available)
         scheduled_photo = proposal[0] if proposal else None
         scheduled_transition_soon = bool(
             not active_hold
