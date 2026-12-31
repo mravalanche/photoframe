@@ -21,16 +21,23 @@ from ..diagnostics import DiagnosticLog
 from ..display import InkyDisplay, apply_profile, discover_inky
 from ..image_processing import ImageProcessingError, image_is_decodable, prepare_for_display
 from ..lifecycle import RefreshCoordinator
-from ..models import Album, AppSettings, FrameSettings, Photo, PhotoFraming, PhotoOrder
+from ..models import (
+    Album,
+    AppSettings,
+    DisplayEvent,
+    FrameSettings,
+    Photo,
+    PhotoFraming,
+    PhotoOrder,
+)
 from ..persistence import atomic_write
 from ..providers import PhotoProvider, ProviderError, ProviderResolver
 from ..renderer import MockRenderCoordinator, RenderService
+from ..rotation import RotationState, choose, reconcile
 from ..schedule import catch_up_occurrence
 from ..selector import (
     EligibilitySummary,
-    active_selection,
     classify_photos,
-    next_photo,
     shuffled_photo_ids,
 )
 from ..settings import SecretStore, SettingsRepository
@@ -189,14 +196,22 @@ class Runtime:
         except (OSError, KeyError, ValueError, Image.DecompressionBombError):
             return None
 
-    def record_display_snapshot(self, photo_id: str) -> None:
+    def record_display_snapshot(
+        self, photo_id: str, *, scheduled: Callable[[AppSettings], None] | None = None
+    ) -> None:
         """Promote only completed output; draft or failed preparations never replace it."""
         with self._runtime_lock:
             prepared = self._prepared_display
             if not prepared or not prepared.photo or prepared.photo.id != photo_id:
                 return
             preview = prepared.image.copy()
-        token = secure_random.token_hex(16)
+        event = DisplayEvent(
+            id=secure_random.token_hex(16),
+            photo_id=photo_id,
+            displayed_at=self.renderer.snapshot().finished_at or datetime.now(UTC),
+            manual=scheduled is None,
+        )
+        token = event.id
         try:
             preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
             preview.info.clear()
@@ -218,8 +233,16 @@ class Runtime:
         details = prepared.photo.metadata if token else None
 
         def save_snapshot(saved: AppSettings) -> None:
-            saved.refresh_status.display_snapshot_token = token
-            saved.refresh_status.display_snapshot_metadata = details
+            if saved.frame.photo_scope != prepared.scope:
+                return
+            status = saved.refresh_status
+            status.display_snapshot_token = token
+            status.display_snapshot_metadata = details
+            status.last_rendered_photo_id = photo_id
+            status.last_render_error = None
+            status.history = [event, *status.history[:49]]
+            if scheduled:
+                scheduled(saved)
 
         self.repository.update(save_snapshot)
 
@@ -337,7 +360,9 @@ class Runtime:
         frame = self.repository.load().frame
         eligible = self.photo_eligibility(frame, photos).eligible
 
-        def reconcile(settings):
+        def update_decks(settings: AppSettings):
+            status = settings.refresh_status
+            status.rotation = reconcile(eligible, settings.frame, status.rotation)
             if settings.frame.photo_order != PhotoOrder.SHUFFLE:
                 return
             if fresh:
@@ -347,7 +372,7 @@ class Runtime:
                 eligible, settings.frame, anchor_id=anchor_id
             )
 
-        self.repository.update(reconcile)
+        self.repository.update(update_decks)
 
     def photo(self, photo_id: str | None) -> Photo | None:
         with self._runtime_lock:
@@ -745,6 +770,18 @@ class Runtime:
 
         self.repository.update(record)
 
+    def scheduled_candidate(
+        self, settings: AppSettings, eligible: list[Photo]
+    ) -> tuple[Photo, RotationState] | None:
+        status = settings.refresh_status
+        return choose(
+            eligible,
+            settings.frame,
+            status.rotation,
+            self.renderer.rendered_photo_id() or status.last_rendered_photo_id,
+            [event.photo_id for event in status.history],
+        )
+
     def _advance_scheduled_render(self, now: datetime | None = None) -> None:
         """Render one recent due occurrence, surviving restarts without replay storms."""
         if self.maintenance_gate.maintenance or self._album_change_inflight:
@@ -768,17 +805,19 @@ class Runtime:
             or settings.refresh_status.last_attempted_schedule_key == occurrence.key
         ):
             return
-        eligible = self.photo_eligibility(settings.frame, photos).eligible
-        candidate = next_photo(
-            eligible,
-            settings.frame,
-            settings.refresh_status.last_rendered_photo_id,
-        )
-        if candidate is None:
-            selection = active_selection(eligible, settings.frame, current)
-            candidate = selection.photo
-        if not candidate:
+        status = settings.refresh_status
+        # A manual update that overlapped this slot already changed the panel.
+        if (
+            status.history
+            and status.history[0].manual
+            and status.history[0].displayed_at >= occurrence.due_at
+        ):
             return
+        eligible = self.photo_eligibility(settings.frame, photos).eligible
+        proposed = self.scheduled_candidate(settings, eligible)
+        if proposed is None:
+            return
+        candidate, rotation = proposed
         try:
             # Autonomous output is a physical-frame responsibility. Demo and
             # off-device development retain their existing manual simulation.
@@ -795,9 +834,7 @@ class Runtime:
             )
 
             def completed(photo_id: str) -> None:
-                self.record_display_snapshot(photo_id)
-
-                def save_completion(saved):
+                def save_completion(saved: AppSettings) -> None:
                     saved.refresh_status.last_completed_schedule_anchor = anchor
                     saved.refresh_status.last_completed_schedule_slot = (
                         int(occurrence.key.rsplit(":", 1)[-1])
@@ -805,10 +842,9 @@ class Runtime:
                         else None
                     )
                     saved.refresh_status.last_completed_schedule_key = occurrence.key
-                    saved.refresh_status.last_rendered_photo_id = photo_id
-                    saved.refresh_status.last_render_error = None
+                    saved.refresh_status.rotation = rotation
 
-                self.repository.update(save_completion)
+                self.record_display_snapshot(photo_id, scheduled=save_completion)
                 self.diagnostics.record("display.completed")
 
             def failed(message: str) -> None:

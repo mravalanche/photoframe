@@ -86,10 +86,26 @@ class DemoProvider:
                 name="Quiet places",
                 asset_count=len(self.photos),
                 thumbnail_asset_id="coast",
-            )
+            ),
+            Album(id="demo-small", name="By the water", asset_count=2, thumbnail_asset_id="lake"),
+            Album(id="demo-empty", name="Waiting for photos"),
+            Album(
+                id="demo-long",
+                name="The long way home through the hills, past the coast and down to the lake at sunset",
+                asset_count=3,
+                thumbnail_asset_id="moor",
+            ),
         ]
 
     def list_photos(self, album_id: str) -> list[Photo]:
+        if album_id == "demo-small":
+            return [self.photos[0], self.photos[3]]
+        if album_id == "demo-long":
+            return [
+                self.photos[4],
+                self.photos[1],
+                Photo(id="new", filename="Undated.jpg", width=1600, height=1000),
+            ]
         return self.photos if album_id == "demo-album" else []
 
     def thumbnail(self, photo_id: str) -> tuple[bytes, str]:

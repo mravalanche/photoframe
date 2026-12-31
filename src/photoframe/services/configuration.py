@@ -29,8 +29,10 @@ from ..models import (
     ProviderKind,
     RefreshStatus,
     ScheduleMode,
+    ShuffleMode,
 )
 from ..renderer import RenderPhase, RenderState
+from ..rotation import RotationState, reconcile
 from ..schedule import hold_deadline
 from ..selector import active_selection, next_photo, shuffled_photo_ids
 from ..settings import SecretStore, SettingsRepository
@@ -87,6 +89,9 @@ class WorkflowInput(Protocol):
 
     @property
     def photo_order(self) -> PhotoOrder | None: ...
+
+    @property
+    def shuffle_mode(self) -> ShuffleMode | None: ...
 
     @property
     def timezone(self) -> str | None: ...
@@ -251,6 +256,7 @@ class ConfigurationService:
             if settings.frame.photo_order == PhotoOrder.SHUFFLE:
                 settings.frame.shuffle_photo_ids = shuffled_photo_ids(eligible, settings.frame)
             status = settings.refresh_status
+            status.rotation = reconcile(eligible, settings.frame, status.rotation)
             status.last_attempt_at = refreshed_at
             status.last_success_at = refreshed_at
             status.next_attempt_at = refreshed_at + timedelta(
@@ -337,6 +343,9 @@ class ConfigurationService:
             if settings.provider != previous.provider or settings.frame != previous.frame:
                 raise ValueError("Configuration changed while loading the album; try again")
             settings.frame.albums = chosen
+            settings.refresh_status.rotation = reconcile(
+                eligible, settings.frame, settings.refresh_status.rotation
+            )
             if settings.frame.starting_photo_id not in {photo.id for photo in eligible}:
                 settings.frame.starting_photo_id = None
             if settings.frame.photo_order == PhotoOrder.SHUFFLE:
@@ -361,6 +370,9 @@ class ConfigurationService:
 
         def workflow_change(settings: AppSettings) -> None:
             previous_order = settings.frame.photo_order
+            previous_mode = settings.frame.shuffle_mode
+            if form.shuffle_mode and len(settings.frame.albums) > 1:
+                settings.frame.shuffle_mode = form.shuffle_mode
             settings.frame.orientation = form.orientation
             settings.frame.rotation_seconds = form.rotation_seconds
             settings.frame.schedule_mode = form.schedule_mode
@@ -368,6 +380,11 @@ class ConfigurationService:
             settings.frame.weekly_day = form.weekly_day
             settings.frame.weekly_time = form.weekly_time
             settings.frame.photo_order = form.photo_order or settings.frame.photo_order
+            if (
+                previous_order != settings.frame.photo_order
+                or previous_mode != settings.frame.shuffle_mode
+            ):
+                settings.refresh_status.rotation = RotationState(started=True)
             settings.device.timezone = form.timezone or settings.device.timezone
             if form.hardware is not None:
                 self._apply_hardware(settings, form.hardware)
@@ -553,6 +570,7 @@ class ConfigurationService:
         anchor = datetime.now(UTC)
 
         def save_start(saved: AppSettings) -> None:
+            saved.refresh_status.rotation = RotationState()
             saved.frame.starting_photo_id = photo_id
             saved.frame.schedule_anchor = anchor
 
@@ -585,12 +603,6 @@ class ConfigurationService:
 
     def _manual_render_completed(self, photo_id: str) -> None:
         self.runtime.record_display_snapshot(photo_id)
-
-        def save(settings: AppSettings) -> None:
-            settings.refresh_status.last_rendered_photo_id = photo_id
-            settings.refresh_status.last_render_error = None
-
-        self.repository.update(save)
         self.runtime.diagnostics.record("display.completed")
 
     def _manual_render_failed(self, message: str) -> None:

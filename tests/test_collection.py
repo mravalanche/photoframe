@@ -67,6 +67,7 @@ started_at = 2026-01-01T00:36:00Z
     )
     assert status.last_completed_schedule_slot == 7
     assert status.last_completed_schedule_key == status.last_attempted_schedule_key == "slot-7"
+    assert status.rotation.union.seen == ["b", "a"]
     assert status.last_rendered_photo_id == "a" and status.display_snapshot_token == "test"
     assert status.photo_hold and status.photo_hold.active(datetime(2026, 2, 1, tzinfo=UTC))
 

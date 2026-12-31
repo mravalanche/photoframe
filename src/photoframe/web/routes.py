@@ -325,12 +325,13 @@ def create_app(
             settings.frame,
             displayed_photo.id if displayed_photo else None,
         )
+        proposal = runtime.scheduled_candidate(settings, eligible)
+        scheduled_photo = proposal[0] if proposal else None
         scheduled_transition_soon = bool(
             not active_hold
             and seconds_until_change is not None
             and seconds_until_change <= 60
-            and following_photo
-            and (not displayed_photo or following_photo.id != displayed_photo.id)
+            and scheduled_photo
         )
         phases = [
             (RenderPhase.PREPARING, "Preparing image"),
@@ -403,7 +404,7 @@ def create_app(
             "display_scope": settings.frame.photo_scope,
             "selected_photo": selected_photo,
             "render_photo": render_photo,
-            "next_photo": following_photo,
+            "next_photo": scheduled_photo,
             "next_photo_disabled_reason": (
                 "Wait for the current frame update to finish"
                 if render_state.active

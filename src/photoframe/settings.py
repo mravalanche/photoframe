@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .models import AppSettings
 from .persistence import atomic_write
+from .rotation import RotationState
 
 PRIVATE_MODE = stat.S_IRUSR | stat.S_IWUSR
 
@@ -46,6 +47,10 @@ class SettingsRepository:
                 raw["schema_version"] = 3
             settings = AppSettings.model_validate(raw)
             if migrated:
+                status = settings.refresh_status
+                status.rotation = RotationState.resume(
+                    settings.frame, status.last_rendered_photo_id
+                )
                 self.save(settings)
             return settings
 

@@ -14,6 +14,8 @@ from pydantic import (
     model_validator,
 )
 
+from .rotation import RotationState
+
 
 class Orientation(StrEnum):
     LANDSCAPE = "landscape"
@@ -336,6 +338,13 @@ class PhotoHold(BaseModel):
         return self.resume_at is None or at < self.resume_at
 
 
+class DisplayEvent(BaseModel):
+    id: str = Field(pattern="^[a-f0-9]{32}$")
+    photo_id: str
+    displayed_at: AwareDatetime
+    manual: bool
+
+
 class RefreshStatus(BaseModel):
     """Persisted outcome of the last unattended refresh attempt."""
 
@@ -355,6 +364,8 @@ class RefreshStatus(BaseModel):
     display_snapshot_token: str | None = None
     display_snapshot_metadata: PhotoMetadata | None = None
     last_render_error: str | None = None
+    rotation: RotationState = Field(default_factory=RotationState)
+    history: list[DisplayEvent] = Field(default_factory=list, max_length=50)
 
 
 class Verification(BaseModel):
