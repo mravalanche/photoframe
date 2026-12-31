@@ -14,6 +14,7 @@ from ..models import (
     Orientation,
     PhotoOrder,
     ScheduleMode,
+    ShuffleMode,
     WebProtocol,
 )
 
@@ -50,15 +51,6 @@ class ConnectionForm:
     @classmethod
     def parse(cls, form: Mapping[str, object]) -> ConnectionForm:
         return cls(_text(form, "server_url"), _text(form, "api_key"))
-
-
-@dataclass(frozen=True)
-class AlbumForm:
-    album_id: str
-
-    @classmethod
-    def parse(cls, form: Mapping[str, object]) -> AlbumForm:
-        return cls(_text(form, "album_id"))
 
 
 @dataclass(frozen=True)
@@ -117,6 +109,7 @@ class WorkflowForm:
     photo_order: PhotoOrder | None
     timezone: str | None
     hardware: HardwareForm | None
+    shuffle_mode: ShuffleMode | None = None
 
     @classmethod
     def parse(
@@ -146,6 +139,9 @@ class WorkflowForm:
             weekly_day=int(_text(form, "weekly_day", str(weekly_day_default))),
             weekly_time=_text(form, "weekly_time", weekly_time_default),
             photo_order=PhotoOrder(order) if order else None,
+            shuffle_mode=ShuffleMode(_text(form, "shuffle_mode"))
+            if "shuffle_mode" in form
+            else None,
             timezone=timezone or None,
             hardware=HardwareForm.parse(form) if hardware_keys.intersection(form) else None,
         )

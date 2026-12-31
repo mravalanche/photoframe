@@ -62,3 +62,62 @@ Browser checks launch and stop their own temporary local demo. They run with one
 all browser projects share that demo’s preview, framing and hidden-photo state. Failure screenshots and
 traces are written under ignored `test-results/`. These checks do not start the persistent
 standalone session described above.
+
+## Collections, replay and offline recovery
+
+1. In Frame settings, open Albums. Combine Quiet places, By the water and
+   Waiting for photos. Search between ticks and check the selected names and
+   count. Expect six unique photos because the second album overlaps the
+   first and the third is empty. Try the long album name on a phone.
+2. Add Travel diary. In Photos, filter by that album and go to page two.
+   Open the undated photo, save framing, hide it and use Undo. Check the page
+   and filter survive. Filter by Waiting for photos and check the empty state.
+3. Choose Show now. Once it completes, follow Recently displayed from Frame.
+   Try Show again after changing framing and check for one new event with the
+   current layout. Check keyboard focus, the mobile dock and both themes.
+
+Run the deterministic integration test and the synthetic measurement separately.
+
+```sh
+uv run pytest tests/test_offline_collection.py tests/test_collection.py tests/test_rotation.py
+uv run python scripts/measure_collection.py
+```
+
+The tests use temporary data, a fake provider and simulated output. They restart
+with the same files, advance the clock, damage or evict images and reconnect
+with changed memberships. The benchmark uses separate processes for online
+preparation and offline restore. The OS file cache can be warm. Restore includes
+reading settings, loading the catalogue and checking availability. It excludes
+imports, hardware discovery and network time.
+
+On Linux 7.0 x86-64 with Python 3.12.16 and Pillow 13.0.0, two albums of
+2,000 and 4,000 photos shared 1,000 IDs. The fixture reused a 256 × 192 JPEG
+under 5,000 distinct IDs, totalling 188,620,000 source bytes. With a 100 MiB
+cache and prefetch count of 30, preparation took 4.83 seconds and peaked at
+70,520,832 bytes RSS. It made 5,000 image requests. All 30 cached images
+(1,131,720 bytes) were available after a 0.256 second restore, which peaked
+at 68,284,416 bytes RSS. Data files totalled 2,357,400 bytes and occupied
+2,584,576 bytes on disk. Full-resolution photos, a cold SD card and the
+physical display need separate measurement.
+
+## Pi and Inky checklist
+
+These checks require hardware and remain outstanding. Use a test frame with
+a backed-up data directory and a read-only Immich key.
+
+- [ ] Confirm panel detection, native dimensions, colours, orientation, crop
+  and matte on a real refresh. Check the panel against its preview and the
+  new history event. Confirm a failed output records no successful turn.
+- [ ] Prepare overlapping albums larger than the cache. Record the ready
+  count, last sync, free disk space and peak memory with real originals.
+  Disconnect Immich, shut down cleanly and power cycle offline. Check the
+  Pi clock, service startup, UI, history and several scheduled panel changes.
+- [ ] Check zero and one usable photo. The current image should stay on the
+  panel without redundant writes. Try replay with an evicted original.
+- [ ] Exercise A–D, a remapped button, held presses, a busy panel and a
+  button press as the timer falls due. Confirm one write and one event.
+- [ ] Keep a photo through a reboot. Use Show again and a button while
+  paused. Confirm the pause survives, then resume and check the next slot.
+- [ ] Change membership in Immich and reconnect. Check automatic retry,
+  shared photos, removal of stale links and retained framing. Confirm
+  missed slots cause no burst of writes. Repeat after restarting mid-round.

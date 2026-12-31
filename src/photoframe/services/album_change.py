@@ -5,7 +5,9 @@ from __future__ import annotations
 from threading import Lock, Thread
 from typing import TYPE_CHECKING
 
+from ..providers import AccessDenied, AlbumUnavailable
 from .album_load import AlbumLoad, AlbumLoadCancelled
+from .collection import selection
 
 if TYPE_CHECKING:
     from .configuration import ConfigurationService
@@ -15,6 +17,7 @@ class AlbumChangeJob:
     def __init__(self, configuration: ConfigurationService) -> None:
         self.configuration = configuration
         self._lock = Lock()
+        self._generation = configuration.runtime.account_generation
         self._latest: AlbumLoad | None = None
         self._current: AlbumLoad | None = None
         self._pending: AlbumLoad | None = None
@@ -22,6 +25,8 @@ class AlbumChangeJob:
 
     def snapshot(self) -> dict:
         with self._lock:
+            if self._generation != self.configuration.runtime.account_generation:
+                return {"active": False, "phase": "idle"}
             return self._latest.snapshot() if self._latest else {"active": False, "phase": "idle"}
 
     def cancel(self, job_id: str) -> bool:
@@ -34,17 +39,17 @@ class AlbumChangeJob:
                 self._current.cancel()
             return True
 
-    def start(self, album_id: str, *, refresh: bool = False) -> dict:
+    def start(self, album_id: str | list[str], *, refresh: bool = False) -> dict:
         runtime = self.configuration.runtime
         albums, _photos = runtime.catalog_snapshot()
-        album = next((item for item in albums if item.id == album_id), None)
-        if album is None:
-            raise ValueError("Choose an album from the loaded list")
+        chosen = selection(albums, album_id)
+        ids = [item.id for item in chosen]
+        label = chosen[0].name if len(ids) == 1 else f"{len(ids)} albums"
         with self._lock:
             if self._running and self._latest:
                 state = self._latest.snapshot()
                 if (
-                    state["album_id"] == album_id
+                    state["album_ids"] == ids
                     and state["refresh"] == refresh
                     and state["cancellable"]
                 ):
@@ -56,8 +61,9 @@ class AlbumChangeJob:
             if self._pending:
                 self._pending.cancel()
             runtime.cancel_library_load()
+            self._generation = runtime.account_generation
             self._latest = self._pending = AlbumLoad(
-                album.id, album.name, waiting=self._running, refresh=refresh
+                ids[0], label, album_ids=ids, waiting=self._running, refresh=refresh
             )
             if not self._running:
                 self._running = True
@@ -87,10 +93,12 @@ class AlbumChangeJob:
                         message = self.configuration._refresh_current_album(load)
                     else:
                         message = self.configuration._select_album(
-                            str(load.snapshot()["album_id"]), load=load
+                            load.snapshot()["album_ids"], load=load
                         )
                 phase = "complete"
                 message += ". The picture on your frame stays unchanged."
+            except (AccessDenied, AlbumUnavailable):
+                phase, message = "failed", "Access lost. Check your albums and API key."
             except AlbumLoadCancelled:
                 phase, message = "cancelled", "Album loading cancelled"
             except Exception:

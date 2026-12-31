@@ -354,3 +354,75 @@ def test_hold_keeps_refreshing_and_never_replays_suppressed_slots_after_restart(
     assert after.refresh_status.last_completed_schedule_slot == 3
     assert after.frame.schedule_anchor == anchor
     assert after.refresh_status.last_rendered_photo_id not in {"forest", None}
+
+
+def test_only_success_commits_a_turn_and_manual_navigation_keeps_it(tmp_path):
+    from photoframe.models import ButtonAction, PhotoOrder, ShuffleMode
+    from photoframe.services.configuration import ConfigurationService
+
+    anchor = datetime(2026, 1, 1, tzinfo=UTC)
+    repo = configured_repository(tmp_path, anchor)
+    runtime = new_runtime(repo)
+    runtime.refresh_albums()
+    service = ConfigurationService(repo, runtime.secrets, runtime, tmp_path)
+    service.select_album(["demo-album", "demo-small"])
+    settings = repo.load()
+    settings.frame.shuffle_seed = 42
+    settings.frame.photo_order = PhotoOrder.SHUFFLE
+    settings.frame.shuffle_mode = ShuffleMode.ALBUM
+    repo.save(settings)
+    service.start_from_photo("lake")
+    saved = repo.load()
+    anchor = saved.frame.schedule_anchor
+    initial = saved.refresh_status.rotation
+    runtime.display = FailingDisplay()  # type: ignore[assignment]
+    runtime.refresh_lifecycle(anchor + timedelta(seconds=30))
+    wait_for_display(runtime)
+    status = repo.load().refresh_status
+    assert status.last_render_error and status.rotation == initial and not status.history
+    runtime.display = ImmediateDisplay()  # type: ignore[assignment]
+    runtime.refresh_lifecycle(anchor + timedelta(seconds=60))
+    wait_for_display(runtime)
+    status = repo.load().refresh_status
+    assert status.last_rendered_photo_id == "lake"
+    assert len(status.history) == 1 and not status.history[0].manual
+    assert len(status.rotation.albums.seen) == 1
+    for index, action in enumerate([ButtonAction.NEXT, ButtonAction.PREVIOUS], 1):
+        service.start_next_photo(str(index), action=action)
+        wait_for_display(runtime)
+        after = repo.load().refresh_status
+        assert after.rotation == status.rotation
+        assert len(after.history) == 1 + index and after.history[0].manual
+        assert (after.last_rendered_photo_id == "lake") == (index == 2)
+
+
+def test_button_at_due_time_coalesces_with_timer_across_restart(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from photoframe.display import DisplayProfile, InkyDisplay
+    from photoframe.services.configuration import ConfigurationService
+
+    anchor = datetime.now(UTC) - timedelta(seconds=30)
+    repo = configured_repository(tmp_path, anchor)
+    runtime = new_runtime(repo)
+    runtime.refresh_photos()
+    service = ConfigurationService(repo, runtime.secrets, runtime, tmp_path)
+    panel = Mock()
+    monkeypatch.setattr("photoframe.services.runtime.ButtonListener", Mock())
+    runtime.display = InkyDisplay(
+        panel, DisplayProfile(DisplayDriver.INKY, "Test", (1200, 750), True, "ok", (5, 6, 16, 24))
+    )
+    runtime.set_button_handler(service.press_button)
+    try:
+        service.press_button("a")
+        runtime.refresh_lifecycle(anchor + timedelta(seconds=30))
+        wait_for_display(runtime)
+    finally:
+        runtime.set_button_handler(None)
+    assert panel.show.call_count == 1
+    status = repo.load().refresh_status
+    assert len(status.history) == 1 and status.history[0].manual
+    restarted = new_runtime(repo)
+    restarted.refresh_lifecycle(anchor + timedelta(seconds=35))
+    assert restarted.renderer.snapshot().photo_id is None
+    assert repo.load().refresh_status.rotation == status.rotation

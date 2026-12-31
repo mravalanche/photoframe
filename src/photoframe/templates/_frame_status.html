@@ -59,6 +59,16 @@
       {% else %}<div class="frame-empty grid h-full place-content-center text-center text-neutral-content/70"><span class="font-display text-3xl">PF</span><p class="max-w-48 text-xs">No photo recorded. The display may still show its last image.</p></div>{% endif %}
     </div>
   </div>
+  {% if settings.frame.album_id and offline_ids is defined %}
+    <div class="px-4 py-2 pf-metadata text-base-content/75 sm:px-5" data-offline-summary>
+      <p>{{ offline_ids|length }} available offline · Last sync {{ last_sync or 'pending' }}</p>
+      {% if catalog_error %}<p role="status">{{ catalog_error }}</p>
+      {% elif offline %}<p role="status">Photo source unavailable. Check the connection or refresh photos. Retrying automatically.</p>{% endif %}
+      {% if not eligible %}<p>Rotation is waiting for a usable photo. Restore hidden photos or refresh your albums.</p>
+      {% elif offline and not offline_ids %}<p>Rotation is waiting for a cached photo. The frame keeps its current picture.</p>
+      {% elif not next_photo and displayed_photo %}<p>Waiting for another available photo.</p>{% endif %}
+    </div>
+  {% endif %}
   <div class="frame-foot flex flex-wrap gap-x-4 gap-y-1 border-t border-base-300 px-4 py-3 text-xs text-base-content/65 sm:px-5">
     <span>{{ settings.frame.orientation.value|title }} frame</span><span>{{ schedule_summary }}</span><span>{{ schedule_order }}</span><span>{{ settings.device.timezone }} · 24-hour</span>
   </div>

@@ -173,3 +173,34 @@ def test_process_lifecycle_events_survive_recreation(tmp_path, monkeypatch):
     with TestClient(create_app(tmp_path, demo_mode=True)):
         assert DiagnosticLog(tmp_path).recent()[0]["code"] == "app.started"
     assert DiagnosticLog(tmp_path).recent()[0]["code"] == "app.stopped"
+
+
+def test_cancelled_schedule_preview_is_not_a_frame_failure(tmp_path, monkeypatch):
+    from starlette.requests import ClientDisconnect, Request
+
+    app = create_app(tmp_path, demo_mode=True)
+    client = TestClient(app, headers={"Origin": "http://testserver"})
+
+    async def disconnected(self, **kwargs):
+        raise ClientDisconnect
+
+    monkeypatch.setattr(Request, "_get_form", disconnected)
+    assert client.post("/schedule/preview").status_code == 204
+    assert not app.state.runtime.diagnostics.recent(failures_only=True)
+
+
+def test_read_only_schedule_preview_does_not_block_album_selection(tmp_path, monkeypatch):
+    from starlette.requests import Request
+
+    app = create_app(tmp_path, demo_mode=True)
+    client = TestClient(app, headers={"Origin": "http://testserver"})
+    runtime = app.state.runtime
+    original = Request._get_form
+
+    async def during_preview(self, **kwargs):
+        runtime.claim_album_change()
+        runtime.release_album_change()
+        return await original(self, **kwargs)
+
+    monkeypatch.setattr(Request, "_get_form", during_preview)
+    assert client.post("/schedule/preview", data={"rotation_seconds": "300"}).status_code == 200

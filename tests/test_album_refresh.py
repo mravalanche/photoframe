@@ -84,7 +84,9 @@ def test_manual_refresh_recovers_negative_decode_verdict_without_render_or_sched
 
     after = runtime.repository.load()
     assert "1 available" in notice
-    assert runtime.photo_eligibility(after.frame).eligible == provider.photos
+    assert runtime.photo_eligibility(after.frame).eligible == [
+        p.model_copy(update={"album_ids": ["album"]}) for p in provider.photos
+    ]
     assert provider.thumbnail_calls == 2
     assert after.frame == before.frame
     assert after.refresh_status.last_rendered_photo_id == "one"
@@ -139,7 +141,9 @@ def test_manual_refresh_removes_deleted_preview_and_retains_display_and_shuffle_
     service.refresh_current_album()
 
     after = runtime.repository.load()
-    assert runtime.catalog_snapshot()[1] == provider.photos
+    assert runtime.catalog_snapshot()[1] == [
+        p.model_copy(update={"album_ids": ["album"]}) for p in provider.photos
+    ]
     assert runtime.preview_id() is None
     assert runtime.preserved_display_photo() == displayed
     assert after.frame.starting_photo_id is None

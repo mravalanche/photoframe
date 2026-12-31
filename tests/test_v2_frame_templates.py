@@ -53,6 +53,11 @@ def _render_workspace(view: str) -> str:
         "next_request_id": "request",
         "eligible": [photo],
         "hidden_photos": [],
+        "recent": False,
+        "groups": {"Unknown date": [photo]},
+        "page_hidden": [],
+        "album_filter": "",
+        "pages": 1,
         "browse_photos": [photo],
         "layout_rows": [
             {

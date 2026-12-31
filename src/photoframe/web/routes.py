@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -16,6 +17,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.requests import ClientDisconnect
 
 from .. import __version__
 from ..image_processing import ImageProcessingError
@@ -29,7 +31,13 @@ from ..models import (
     PhotoOrder,
     ScheduleMode,
 )
-from ..providers import ConfiguredProviderResolver, DemoProvider, ProviderError, ProviderResolver
+from ..providers import (
+    AccessDenied,
+    ConfiguredProviderResolver,
+    DemoProvider,
+    ProviderError,
+    ProviderResolver,
+)
 from ..renderer import RenderPhase
 from ..schedule import next_occurrence
 from ..selector import active_selection, next_photo
@@ -41,7 +49,6 @@ from ..updater.auth import AuthenticationError, require_same_origin
 from ..updater.maintenance import MaintenanceError
 from .assets import ui_asset_revision
 from .forms import (
-    AlbumForm,
     ConnectionForm,
     HardwareForm,
     NetworkForm,
@@ -50,6 +57,7 @@ from .forms import (
     WorkflowForm,
     parse_rotation_seconds,
 )
+from .gallery import gallery_context
 from .images import public_rendition
 from .updates import register_updates
 
@@ -131,6 +139,7 @@ def create_app(
     album_change = AlbumChangeJob(configuration)
     if not is_demo:
         runtime.initialise_display()
+        runtime.restore_catalog()
     templates = Jinja2Templates(
         directory=package / "templates",
         # Source-checkout previews can rebuild assets without restarting the app.
@@ -144,9 +153,13 @@ def create_app(
         def configure_demo(settings):
             settings.verification.ok = True
             settings.verification.message = "Local demo library ready"
+            if (
+                not settings.frame.albums
+                or str(settings.provider.server_url) != "http://demo.local/"
+            ):
+                settings.frame.album_id = "demo-album"
+                settings.frame.album_name = "Quiet places"
             settings.provider.server_url = "http://demo.local"
-            settings.frame.album_id = "demo-album"
-            settings.frame.album_name = "Quiet places"
             settings.device.expected_refresh_seconds = int(
                 os.getenv("PHOTOFRAME_DEMO_REFRESH_SECONDS", "8")
             )
@@ -200,6 +213,7 @@ def create_app(
                 "/api/album/select",
                 "/api/album/cancel",
                 "/api/album/refresh",
+                "/schedule/preview",
                 "/album/refresh",
                 "/hardware",
             }:
@@ -271,7 +285,8 @@ def create_app(
         render_state = configuration.current_render_state(current)
         settings, albums, photos = runtime.workspace_snapshot()
         current_album_available = bool(
-            settings.frame.album_id and any(album.id == settings.frame.album_id for album in albums)
+            settings.frame.album_id
+            and set(settings.frame.album_ids) <= {album.id for album in albums}
         )
         eligibility = runtime.photo_eligibility(settings.frame, photos)
         eligible = eligibility.eligible
@@ -319,17 +334,20 @@ def create_app(
             if selection.next_change_at
             else None
         )
+        available = runtime.offline_ids(settings.frame, eligible)
+        last_sync = settings.refresh_status.last_success_at
         following_photo = next_photo(
-            eligible,
+            [p for p in eligible if p.id in available] if runtime.offline else eligible,
             settings.frame,
             displayed_photo.id if displayed_photo else None,
         )
+        proposal = runtime.scheduled_candidate(settings, eligible, available)
+        scheduled_photo = proposal[0] if proposal else None
         scheduled_transition_soon = bool(
             not active_hold
             and seconds_until_change is not None
             and seconds_until_change <= 60
-            and following_photo
-            and (not displayed_photo or following_photo.id != displayed_photo.id)
+            and scheduled_photo
         )
         phases = [
             (RenderPhase.PREPARING, "Preparing image"),
@@ -352,26 +370,24 @@ def create_app(
             ],
             "credential_saved": secrets.exists(),
             "albums": albums,
+            "offline": runtime.offline,
+            "offline_ids": available,
+            "catalog_error": runtime.catalog_error,
+            "last_sync": last_sync.astimezone(ZoneInfo(settings.device.timezone)).strftime(
+                "%d %b %Y, %H:%M %Z"
+            )
+            if last_sync
+            else None,
             "current_album_available": current_album_available,
             "photos": photos,
             "photo_layout_label": photo_layout_label,
-            "layout_rows": [
-                {
-                    "photo": photo,
-                    "framing": settings.frame.preference(photo.id),
-                    "custom": settings.frame.has_custom_framing(photo.id),
-                    "native": photo.matches(settings.frame.orientation),
-                    "unavailable": runtime.known_unsupported(photo.id),
-                }
-                for photo in photos
-            ],
+            **(
+                gallery_context(request, settings, photos, eligible, runtime.known_unsupported)
+                if requested_view(request) == "photos"
+                else {}
+            ),
             "eligible": eligible,
-            "browse_photos": [
-                photo
-                for photo in photos
-                if not settings.frame.preference(photo.id).hidden
-                and not runtime.known_unsupported(photo.id)
-            ],
+            "browse_photos": eligible[:5],
             "hidden_photos": [
                 photo for photo in photos if settings.frame.preference(photo.id).hidden
             ],
@@ -402,7 +418,7 @@ def create_app(
             "display_scope": settings.frame.photo_scope,
             "selected_photo": selected_photo,
             "render_photo": render_photo,
-            "next_photo": following_photo,
+            "next_photo": scheduled_photo,
             "next_photo_disabled_reason": (
                 "Wait for the current frame update to finish"
                 if render_state.active
@@ -465,6 +481,8 @@ def create_app(
         }
 
     def requested_view(request: Request) -> str:
+        if request.url.path == "/photo/replay":
+            return "photos"
         candidate = request.headers.get("x-photoframe-view") or request.query_params.get("view")
         return candidate if candidate in {"frame", "photos"} else "frame"
 
@@ -732,8 +750,9 @@ def create_app(
     @app.post("/album/select", response_class=HTMLResponse)
     async def select_album(request: Request) -> HTMLResponse:
         try:
-            form = AlbumForm.parse(await request.form())
-            notice = await run_in_threadpool(configuration.select_album, form.album_id)
+            form = await request.form()
+            ids = [str(value).strip() for value in form.getlist("album_id")]
+            notice = await run_in_threadpool(configuration.select_album, ids)
             return await run_in_threadpool(workspace, request, notice=notice)
         except Exception as exc:
             return workspace(request, error=str(exc))
@@ -742,9 +761,12 @@ def create_app(
     async def start_album_change(request: Request) -> JSONResponse:
         try:
             payload = await request.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("album_id"), str):
+            if not isinstance(payload, dict):
                 raise ValueError("Choose an album from the loaded list")
-            state = album_change.start(payload["album_id"])
+            ids = payload.get("album_ids", [payload.get("album_id")])
+            if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+                raise ValueError("Choose albums from the loaded list")
+            state = album_change.start(ids)
         except ValueError as exc:
             return JSONResponse({"message": str(exc)}, status_code=409)
         return JSONResponse(state, status_code=202)
@@ -768,7 +790,7 @@ def create_app(
     @app.post("/api/album/refresh")
     def start_album_refresh() -> JSONResponse:
         try:
-            album_id = repository.load().frame.album_id
+            album_id = repository.load().frame.album_ids
             if not album_id:
                 raise ValueError("Choose an album before refreshing its photos")
             state = album_change.start(album_id, refresh=True)
@@ -894,6 +916,7 @@ def create_app(
         photo_id: str, fit_mode: str | None = None, matte: str | None = None
     ) -> Response:
         try:
+            scope = repository.load().frame.photo_scope
             configuration.require_browsable(photo_id)
             saved = repository.load().frame.preference(photo_id)
             framing = PhotoFraming(fit_mode=fit_mode or saved.fit_mode, matte=matte or saved.matte)
@@ -902,6 +925,9 @@ def create_app(
                 output = BytesIO()
                 image.info.clear()
                 image.save(output, format="PNG")
+                if scope != repository.load().frame.photo_scope:
+                    return Response(status_code=404)
+                configuration.require_browsable(photo_id)
                 return Response(
                     output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"}
                 )
@@ -948,6 +974,28 @@ def create_app(
             return workspace(request, error=str(exc))
         return workspace(request)
 
+    @app.get("/history/{event_id}/thumbnail")
+    def history_thumbnail(event_id: str) -> Response:
+        try:
+            return Response(
+                runtime.history_thumbnail(event_id),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, no-store"},
+            )
+        except (ValueError, OSError):
+            return Response(status_code=404)
+
+    @app.post("/photo/replay", response_class=HTMLResponse)
+    async def replay_photo(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            await run_in_threadpool(
+                configuration.replay, str(form.get("event_id", "")), render_operation_id(request)
+            )
+            return await run_in_threadpool(workspace, request, notice="Showing this photo again")
+        except (ValueError, RuntimeError, OSError) as exc:
+            return await run_in_threadpool(workspace, request, error=str(exc))
+
     @app.post("/photo/next", response_class=HTMLResponse)
     async def next_photo_now(request: Request) -> HTMLResponse:
         try:
@@ -977,6 +1025,9 @@ def create_app(
             current = datetime.now(UTC)
             occurrence = next_occurrence(frame, settings.device.timezone, current)
             return HTMLResponse(rotation_label(settings, occurrence.due_at, current))
+        except ClientDisconnect:
+            # Navigating away or changing inputs can cancel an in-flight preview.
+            return HTMLResponse(status_code=204)
         except (TypeError, ValueError):
             return HTMLResponse("Check the schedule values.", status_code=422)
 
@@ -990,32 +1041,55 @@ def create_app(
         configuration.dismiss_render()
         return HTMLResponse("")
 
+    thumbnail_slots = BoundedSemaphore(2)
+
     @app.get("/thumbnail/{photo_id}")
-    def thumbnail(photo_id: str, size: Literal["thumbnail", "preview"] = "thumbnail") -> Response:
-        try:
+    def thumbnail(
+        photo_id: str, size: Literal["thumbnail", "preview"] = "thumbnail", cover: str | None = None
+    ) -> Response:
+        def authorised_scope() -> str | None:
             settings, albums, photos = runtime.workspace_snapshot()
-            available_ids = {photo.id for photo in photos}
-            available_ids.update(
-                album.thumbnail_asset_id for album in albums if album.thumbnail_asset_id
-            )
-            preserved = runtime.preserved_display_photo()
-            if preserved:
-                available_ids.add(preserved.id)
-            if not settings.verification.ok or photo_id not in available_ids:
+            if not settings.verification.ok:
+                return None
+            if cover:
+                allowed = size == "thumbnail" and any(
+                    album.id == cover and album.thumbnail_asset_id == photo_id for album in albums
+                )
+            else:
+                allowed = any(photo.id == photo_id for photo in photos)
+            return settings.frame.photo_scope if allowed else None
+
+        scope = authorised_scope()
+        if not scope:
+            return Response(status_code=404)
+        if not thumbnail_slots.acquire(timeout=10):
+            return Response(status_code=503)
+        try:
+            if runtime.offline:
+                content, media_type = runtime.offline_rendition(photo_id, preview=size == "preview")
+            else:
+                provider = runtime.provider()
+                content, media_type = (
+                    provider.render_preview(photo_id)
+                    if size == "preview"
+                    else provider.thumbnail(photo_id)
+                )
+                if provider is not runtime.demo_provider:
+                    with runtime.image_decode():
+                        content, media_type = public_rendition(content)
+            if scope != authorised_scope():
                 return Response(status_code=404)
-            provider = runtime.provider()
-            content, media_type = (
-                provider.render_preview(photo_id)
-                if size == "preview"
-                else provider.thumbnail(photo_id)
-            )
-            if provider is not runtime.demo_provider:
-                content, media_type = public_rendition(content)
             return Response(
-                content, media_type=media_type, headers={"Cache-Control": "private, max-age=300"}
+                content, media_type=media_type, headers={"Cache-Control": "private, no-store"}
             )
-        except (ProviderError, ImageProcessingError) as exc:
-            return Response(str(exc), status_code=502, media_type="text/plain")
+        except AccessDenied:
+            runtime.deny_access(scope)
+            return Response(status_code=404)
+        except (ProviderError, ImageProcessingError):
+            return Response("Photo unavailable", status_code=502, media_type="text/plain")
+
+        finally:
+            thumbnail_slots.release()
 
     @app.get("/health/live")
     @app.head("/health/live")

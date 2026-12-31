@@ -5,7 +5,7 @@
 [![Tests](https://github.com/mravalanche/photoframe/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mravalanche/photoframe/actions/workflows/tests.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/mravalanche/photoframe?display_name=tag&sort=semver)](https://github.com/mravalanche/photoframe/releases/latest)
 
-Photoframe turns an Immich album into a rotating photo frame on a Raspberry Pi with a
+Photoframe turns one or more Immich albums into a rotating photo frame on a Raspberry Pi with a
 supported Pimoroni Inky e-paper display. Set the schedule, preview the panel crop, and
 keep a favourite photo on display from the web interface. You can start on a computer
 with the simulated display.
@@ -41,7 +41,7 @@ before letting other devices connect.
    **Save hardware settings** if you are trying it without a panel. The simulator
    defaults to 800 × 480 pixels. On a Pi, check that auto-detection found the
    panel and its dimensions.
-3. In **Frame → Frame settings → Album**, choose **Refresh albums**, select one
+3. In **Frame → Frame settings → Albums**, choose **Refresh albums**, select one
    with photos, and confirm with **Use album**. Wait for preparation to finish.
 4. In **Photos**, open a thumbnail and choose **Show now**. On **Frame**,
    confirm the photo appears under **On frame**. Set automatic rotation in

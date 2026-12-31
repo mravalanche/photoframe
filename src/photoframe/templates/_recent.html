@@ -1,0 +1,32 @@
+{% import "components/actions.html" as actions %}
+{% import "components/surfaces.html" as surfaces %}
+<section class="space-y-4" aria-labelledby="recent-title">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 id="recent-title" class="pf-section-title">Recently displayed</h2>
+    {{ actions.link('Browse photos', '/photos', 'secondary', 'sm') }}
+  </div>
+  <p class="pf-help">The last 50 displays in {{ settings.device.timezone }} time. Hidden photos and photos outside your collection are omitted.</p>
+  {% if active_hold %}<p class="pf-help">Show again keeps the current pause in place.</p>{% endif %}
+  {% include "_render_status.html" %}
+  {% if history_rows %}
+  <ol class="divide-y divide-base-300">
+    {% for event, photo, local in history_rows %}
+    {% set unavailable = offline and photo.id not in offline_ids %}
+    <li class="flex flex-wrap items-center gap-3 py-3" data-display-event="{{ event.id }}">
+      <img class="size-16 rounded-field bg-base-200 object-contain sm:size-20" src="/history/{{ event.id }}/thumbnail" alt="" loading="lazy">
+      <div class="min-w-32 flex-1">
+        <p class="pf-label wrap-anywhere">{{ photo.filename }}</p>
+        <time class="pf-metadata" datetime="{{ local.isoformat() }}">{{ local.strftime('%d %b %Y, %H:%M:%S %Z') }}</time>
+        {% if unavailable %}<p class="pf-help">Unavailable offline. Reconnect and refresh photos.</p>{% endif %}
+      </div>
+      <form method="post" action="/photo/replay" hx-post="/photo/replay" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" hx-disabled-elt="find button">
+        <input type="hidden" name="event_id" value="{{ event.id }}">
+        {{ actions.button('Show again','secondary','sm',type='submit',id='replay-' ~ event.id,disabled=unavailable or render_state.active,attrs={'aria-label':'Show again · ' ~ photo.filename ~ ' · ' ~ local.strftime('%H:%M:%S')}) }}
+      </form>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+    {% call surfaces.empty_state('No recent photos to show', 'Show a photo on your frame to find it here.') %}{{ actions.link('Choose a photo', '/photos', 'secondary') }}{% endcall %}
+  {% endif %}
+</section>

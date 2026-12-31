@@ -3,18 +3,15 @@
 This is the maintainer backlog. See the [release notes](../CHANGELOG.md)
 for shipped features and the [user guide](using-photoframe.md) for how to use them.
 
+The [multi-album plan](multi-album-rotation.md) is implemented on this branch.
+Track outstanding [Pi and Inky checks](gallery-testing.md#pi-and-inky-checklist)
+separately from the automated results.
+
 ## Product priorities
 
-- [ ] **Recently displayed.** Keep a bounded history of successfully displayed photos with
-  **Show again**. Do not record previews or failed renders as displayed photos.
 - [ ] **Memories from past years.** Offer photos from around this date in previous years,
   restricted to explicitly selected albums. Show the year clearly, respect hidden photos,
   avoid excessive repetition, and fall back to ordinary rotation when nothing matches.
-- [ ] **Mix several albums.** Combine selected albums into one rotation with duplicate removal
-  and predictable ordering. Respect resource limits; named presets can follow the basic mix.
-- [ ] **Find photos faster.** Add searchable albums and a paged, date-grouped photo chooser
-  instead of relying only on a long thumbnail rail. Revisit priority if library size makes
-  discovery a frequent problem.
 
 ## Developer maintenance and appliance reliability
 
@@ -33,10 +30,6 @@ for shipped features and the [user guide](using-photoframe.md) for how to use th
   release builds. Address the observed FastAPI `on_event` lifecycle and Starlette/httpx test-client
   deprecations, plus any others found, through supported APIs/dependencies rather than blanket
   suppression. Add a focused warning-as-error regression gate once the baseline is clean.
-- [ ] **Reliable offline rotation, including after reboot.** Existing originals are cached, but
-  the catalog is held in memory. Persist enough catalog/prepared-photo state to keep rotating
-  available photos through an offline restart. Provide concise readiness/failure information
-  without requiring users to manage a cache queue; preserve storage and memory bounds.
 
 ## First-time setup — deferred planning, 2026-11-05
 

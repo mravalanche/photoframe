@@ -213,8 +213,8 @@ def test_small_browser_thumbnail_and_larger_frame_preview_are_separate(tmp_path:
         assert image.size == (8, 6)
     with Image.open(BytesIO(large.content)) as image:
         assert image.size == (16, 12)
-    assert small.headers["cache-control"] == "private, max-age=300"
-    assert large.headers["cache-control"] == "private, max-age=300"
+    assert small.headers["cache-control"] == "private, no-store"
+    assert large.headers["cache-control"] == "private, no-store"
     assert unknown.status_code == 404
 
 

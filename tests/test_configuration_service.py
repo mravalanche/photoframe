@@ -76,6 +76,11 @@ def test_connection_service_records_provider_failure(tmp_path: Path):
 
 
 class AlbumProvider(ServiceProvider):
+    def original(self, photo_id: str) -> tuple[bytes, str]:
+        from photoframe.providers import DemoProvider
+
+        return DemoProvider().original(photo_id)
+
     def __init__(self) -> None:
         super().__init__()
         self.photo_calls: list[str] = []
@@ -113,12 +118,14 @@ def test_select_album_commits_catalog_without_restarting_schedule_or_render(tmp_
     message = service.select_album("new")
 
     saved = runtime.repository.load()
-    assert message == "Selected New album; found 1 images"
+    assert message == "Selected New album; found 1 images, 1 in rotation"
     assert provider.photo_calls == ["new"]
     assert saved.frame.album_id == "new"
     assert saved.frame.album_name == "New album"
     assert saved.frame.schedule_anchor == anchor
-    assert runtime.catalog_snapshot()[1] == [Photo(id="new-photo", filename="new.jpg")]
+    assert runtime.catalog_snapshot()[1] == [
+        Photo(id="new-photo", filename="new.jpg", album_ids=["new"])
+    ]
     assert runtime.renderer.rendered_photo_id() == "current-photo"
     assert runtime.preserved_display_photo() == Photo(id="current-photo", filename="current.jpg")
 
@@ -180,7 +187,9 @@ def test_successive_album_changes_keep_the_photo_actually_on_the_frame(tmp_path:
     service.select_album("third")
 
     assert runtime.repository.load().frame.album_id == "third"
-    assert runtime.catalog_snapshot()[1] == [Photo(id="third-photo", filename="third.jpg")]
+    assert runtime.catalog_snapshot()[1] == [
+        Photo(id="third-photo", filename="third.jpg", album_ids=["third"])
+    ]
     assert runtime.preserved_display_photo() == displayed
 
 
@@ -234,7 +243,9 @@ def test_concurrent_album_changes_publish_matching_settings_and_catalog(
     saved = runtime.repository.load()
     assert saved.frame.album_id == "third"
     assert saved.frame.album_name == "Third album"
-    assert runtime.catalog_snapshot()[1] == [Photo(id="third-photo", filename="third.jpg")]
+    assert runtime.catalog_snapshot()[1] == [
+        Photo(id="third-photo", filename="third.jpg", album_ids=["third"])
+    ]
     assert provider.photo_calls == ["new", "third"]
 
 

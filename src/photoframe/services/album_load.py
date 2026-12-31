@@ -14,7 +14,13 @@ class AlbumLoadCancelled(Exception):
 
 class AlbumLoad:
     def __init__(
-        self, album_id: str, album_name: str | None, *, waiting: bool = False, refresh: bool = False
+        self,
+        album_id: str,
+        album_name: str | None,
+        *,
+        album_ids: list[str] | None = None,
+        waiting: bool = False,
+        refresh: bool = False,
     ):
         self._lock = RLock()
         self._cancelled = False
@@ -28,6 +34,7 @@ class AlbumLoad:
             "completed": 0,
             "total": None,
             "album_id": album_id,
+            "album_ids": album_ids or [album_id],
             "album_name": album_name,
             "cancellable": True,
             "refresh": refresh,

@@ -20,6 +20,9 @@ The application is deliberately small and single-process:
   to the web layer.
 - `src/photoframe/providers/` isolates provider APIs; `immich.py` handles compatible Immich album
   and metadata-search response shapes.
+- `services/collection.py` combines memberships and `services/catalog.py` stages a private
+  snapshot. A settings transaction publishes its digest. `rotation.py` proposes the next
+  scheduled turn. Only a successful output commits it with the display event.
 - `selector.py`, `image_processing.py`, `renderer.py`, `display.py`, `lifecycle.py`, and `cache.py`
   separate scheduling, preparation, hardware output, refresh, and local-cache responsibilities.
 
@@ -60,9 +63,10 @@ The Tests workflow runs browser integration checks for pull requests to `develop
 Run them locally with `npm ci`, `npx playwright install chromium`, and
 `npm run test:browser`. They launch the local demo application, open the disclosures
 and menus on Frame, Photos, every Settings section and the component showcase, and
-check viewport containment at 320, 390, 768 and 1280 pixels. The album regression uses
-long names and thumbnails; update controls and release notes use deterministic local
-responses. Failure screenshots and traces are retained as CI artifacts. Native select
+check viewport containment at 320, 390, 768 and 1280 pixels. Both themes cover album search, cancellation,
+shuffle settings, paging, framing, undo and replay. See the [gallery checks](docs/gallery-testing.md)
+for the offline restart test, memory measurement and panel checks. Update controls and release
+notes use deterministic local responses. Failure screenshots and traces are retained as CI artifacts. Native select
 popups are controlled by the browser/OS; their controls and surrounding layout are
 checked after keyboard activation and dismissal.
 

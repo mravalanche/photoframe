@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from ..models import Album, Photo, PhotoMetadata
-from .base import ProviderError
+from .base import AccessDenied, AlbumUnavailable, ProviderError
 
 
 def _api_root(server_url: str) -> str:
@@ -141,7 +141,7 @@ class ImmichProvider:
             base_url=self.base_url + "/",
             headers={"x-api-key": self._api_key, "accept": "application/json"},
             timeout=15,
-            follow_redirects=True,
+            follow_redirects=False,
         )
         try:
             started = monotonic()
@@ -167,6 +167,14 @@ class ImmichProvider:
                     request=response.request,
                 )
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (403, 404) and path.startswith("/albums/"):
+                raise AlbumUnavailable("Album unavailable. Check the selected albums.") from exc
+            if exc.response.status_code == 401 or (
+                exc.response.status_code == 403 and path == "/albums"
+            ):
+                raise AccessDenied(
+                    f"Immich returned {exc.response.status_code}. Check album access and the API key."
+                ) from exc
             raise ProviderError(f"Immich returned {exc.response.status_code}") from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Could not reach Immich: {exc}") from exc
@@ -179,6 +187,12 @@ class ImmichProvider:
         return f"Connected to Immich; {len(albums)} album(s) visible"
 
     def list_albums(self) -> list[Album]:
+        try:
+            return self._list_albums()
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ProviderError("Invalid Immich album response") from exc
+
+    def _list_albums(self) -> list[Album]:
         payload = self._request("GET", "/albums").json()
         if not isinstance(payload, list):
             raise ProviderError(
@@ -196,6 +210,12 @@ class ImmichProvider:
         ]
 
     def list_photos(self, album_id: str) -> list[Photo]:
+        try:
+            return self._list_photos(album_id)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ProviderError("Invalid Immich photo response") from exc
+
+    def _list_photos(self, album_id: str) -> list[Photo]:
         album = self._request("GET", f"/albums/{album_id}").json()
         assets = album.get("assets") if isinstance(album, dict) else None
         if assets is None:
@@ -206,6 +226,8 @@ class ImmichProvider:
             )
         if len(assets) > self.MAX_ALBUM_PHOTOS:
             raise ProviderError("This album exceeds the frame's safe photo limit")
+        if any(not isinstance(item, dict) or not item.get("id") for item in assets):
+            raise ProviderError("Incomplete Immich album response")
         photos = [self._photo(item) for item in assets if item.get("type", "IMAGE") == "IMAGE"]
         earliest = datetime.min.replace(tzinfo=UTC)
         return sorted(photos, key=lambda p: ((p.taken_at or earliest).isoformat(), p.id))
@@ -226,15 +248,17 @@ class ImmichProvider:
                 },
             ).json()
             section = payload.get("assets", payload) if isinstance(payload, dict) else payload
-            items = section.get("items", []) if isinstance(section, dict) else section
+            items = section.get("items") if isinstance(section, dict) else section
             if not isinstance(items, list):
                 raise ProviderError("Immich metadata search shape is unsupported")
             found.extend(items)
             if len(found) > self.MAX_ALBUM_PHOTOS:
                 raise ProviderError("This album exceeds the frame's safe photo limit")
             next_page = section.get("nextPage") if isinstance(section, dict) else None
-            if not next_page or not items:
+            if not next_page:
                 break
+            if not items:
+                raise ProviderError("Immich metadata search returned an incomplete page")
             following_page = int(next_page)
             if following_page <= page:
                 raise ProviderError("Immich metadata search repeated a page")
