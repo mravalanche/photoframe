@@ -35,7 +35,15 @@ class SettingsRepository:
             migrated = "schedule_mode" not in frame
             if migrated:
                 frame["schedule_mode"] = "interval"
-                raw["schema_version"] = 2
+            if "albums" not in frame:
+                album_id = frame.pop("album_id", None)
+                name = frame.pop("album_name", None)
+                frame["albums"] = [{"id": album_id, "name": name}] if album_id else []
+                if not album_id and name:
+                    frame["unassigned_album_name"] = name
+                migrated = True
+            if migrated:
+                raw["schema_version"] = 3
             settings = AppSettings.model_validate(raw)
             if migrated:
                 self.save(settings)

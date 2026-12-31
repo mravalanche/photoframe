@@ -37,6 +37,7 @@ from ..settings import SecretStore, SettingsRepository
 from ..tls import tls_paths
 from ..updater.maintenance import MaintenanceError
 from .album_load import AlbumLoad, AlbumLoadCancelled
+from .collection import fetch_collection, selection
 from .runtime import Runtime
 
 
@@ -221,7 +222,7 @@ class ConfigurationService:
         try:
             if load:
                 load.stage("loading", "Getting the latest photo list from your library")
-            photos = self.runtime.provider().list_photos(previous.frame.album_id)
+            photos = fetch_collection(self.runtime.provider(), previous.frame.album_ids, load)
             eligible = self.runtime.photo_eligibility(
                 previous.frame,
                 photos,
@@ -272,7 +273,7 @@ class ConfigurationService:
             "The picture on your frame and its schedule are unchanged."
         )
 
-    def select_album(self, album_id: str) -> str:
+    def select_album(self, album_id: str | list[str]) -> str:
         with self._album_selection_lock:
             self.runtime.claim_album_change()
             try:
@@ -282,7 +283,7 @@ class ConfigurationService:
 
     def _select_album(
         self,
-        album_id: str,
+        album_id: str | list[str],
         progress: Callable[[int, int], None] | None = None,
         *,
         load: AlbumLoad | None = None,
@@ -291,9 +292,7 @@ class ConfigurationService:
             load.stage("waiting", "Waiting for any previous photo request to finish")
         self.runtime.wait_for_refresh(checkpoint=load.checkpoint if load else None)
         albums, _photos = self.runtime.catalog_snapshot()
-        album = next((item for item in albums if item.id == album_id), None)
-        if not album:
-            raise ValueError("Choose an album from the loaded list")
+        chosen = selection(albums, album_id)
 
         previous = self.repository.load()
         rendered_before = (
@@ -311,12 +310,11 @@ class ConfigurationService:
             or active_selection(eligible_before, previous.frame, datetime.now(UTC)).photo
         )
         candidate_frame = previous.frame.model_copy(deep=True)
-        candidate_frame.album_id = album.id
-        candidate_frame.album_name = album.name
+        candidate_frame.albums = chosen
         try:
             if load:
                 load.stage("loading", "Getting the photo list from your library")
-            photos = self.runtime.provider().list_photos(album.id)
+            photos = fetch_collection(self.runtime.provider(), candidate_frame.album_ids, load)
             eligible = self.runtime.photo_eligibility(
                 candidate_frame,
                 photos,
@@ -328,15 +326,17 @@ class ConfigurationService:
         except Exception as exc:
             self.runtime.diagnostics.record("catalog.failed", exc)
             raise RuntimeError(
-                f"Could not use {album.name}. Your current album is unchanged; "
+                f"Could not use {candidate_frame.album_name}. Your current album is unchanged; "
                 "check the photo source and try again."
             ) from exc
+
+        if not eligible:
+            raise ValueError("No usable photos found. Your current album is unchanged.")
 
         def choose_album(settings: AppSettings) -> None:
             if settings.provider != previous.provider or settings.frame != previous.frame:
                 raise ValueError("Configuration changed while loading the album; try again")
-            settings.frame.album_id = album.id
-            settings.frame.album_name = album.name
+            settings.frame.albums = chosen
             if settings.frame.starting_photo_id not in {photo.id for photo in eligible}:
                 settings.frame.starting_photo_id = None
             if settings.frame.photo_order == PhotoOrder.SHUFFLE:
@@ -353,7 +353,7 @@ class ConfigurationService:
         with load.committing() if load else nullcontext():
             self.runtime.commit_album(photos, displayed_before, choose_album)
         self.runtime.diagnostics.record("catalog.refreshed")
-        return f"Selected {album.name}; found {len(photos)} images"
+        return f"Selected {candidate_frame.album_name}; found {len(photos)} images, {len(eligible)} in rotation"
 
     def save_workflow(self, form: WorkflowInput) -> str:
         _albums, photos = self.runtime.catalog_snapshot()

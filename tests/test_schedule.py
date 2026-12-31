@@ -40,7 +40,7 @@ def test_legacy_interval_migration_is_explicit_idempotent_and_retains_anchor(tmp
     assert first.frame.schedule_anchor == datetime(2026, 1, 2, 4, 5, 6, tzinfo=UTC)
     assert repository.path.read_text() == first_payload
     assert 'schedule_mode = "interval"' in first_payload
-    assert "schema_version = 2" in first_payload
+    assert "schema_version = 3" in first_payload
 
 
 def test_interval_daily_and_weekly_next_occurrences():

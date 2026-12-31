@@ -82,6 +82,16 @@ class PhotoPreference(PhotoFraming):
     included: bool = False
 
 
+class AlbumLabel(BaseModel):
+    id: str = Field(min_length=1)
+    name: str | None = None
+
+
+class ShuffleMode(StrEnum):
+    PHOTO = "photo"
+    ALBUM = "album"
+
+
 class FrameSettings(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -115,8 +125,44 @@ class FrameSettings(BaseModel):
     daily_time: str = "03:00"
     weekly_day: Annotated[int, Field(ge=0, le=6)] = 0
     weekly_time: str = "03:00"
-    album_id: str | None = None
-    album_name: str | None = None
+    albums: list[AlbumLabel] = Field(default_factory=list)
+    unassigned_album_name: str | None = None
+    shuffle_mode: ShuffleMode = ShuffleMode.PHOTO
+
+    @field_validator("albums")
+    @classmethod
+    def unique_albums(cls, albums: list[AlbumLabel]) -> list[AlbumLabel]:
+        if len({album.id for album in albums}) != len(albums):
+            raise ValueError("Choose each album once")
+        return albums
+
+    @property
+    def album_ids(self) -> list[str]:
+        return [album.id for album in self.albums]
+
+    # Keep the original single-album settings interface for callers.
+    @property
+    def album_id(self) -> str | None:
+        return self.albums[0].id if self.albums else None
+
+    @album_id.setter
+    def album_id(self, value: str | None) -> None:
+        self.albums = [AlbumLabel(id=value, name=self.unassigned_album_name)] if value else []
+        self.unassigned_album_name = None
+
+    @property
+    def album_name(self) -> str | None:
+        if len(self.albums) > 1:
+            return f"{len(self.albums)} albums"
+        return self.albums[0].name if self.albums else self.unassigned_album_name
+
+    @album_name.setter
+    def album_name(self, value: str | None) -> None:
+        if self.albums:
+            self.albums[0].name = value
+        else:
+            self.unassigned_album_name = value
+
     schedule_anchor: datetime = Field(default_factory=lambda: datetime.now(UTC))
     starting_photo_id: str | None = None
     photo_order: PhotoOrder = PhotoOrder.ALBUM
@@ -327,7 +373,7 @@ class AppSettings(BaseModel):
         self.frame.photo_scope = hashlib.sha256(source.encode()).hexdigest()
         return self
 
-    schema_version: int = 2
+    schema_version: int = 3
     provider: ProviderSettings = Field(default_factory=ProviderSettings)
     frame: FrameSettings = Field(default_factory=FrameSettings)
     device: DeviceSettings = Field(default_factory=DeviceSettings)
@@ -345,7 +391,8 @@ class Album(BaseModel):
 
 
 class Photo(BaseModel):
-    id: str
+    id: str = Field(min_length=1)
+    album_ids: list[str] = Field(default_factory=list)
     filename: str
     width: int | None = None
     height: int | None = None

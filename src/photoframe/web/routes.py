@@ -271,7 +271,8 @@ def create_app(
         render_state = configuration.current_render_state(current)
         settings, albums, photos = runtime.workspace_snapshot()
         current_album_available = bool(
-            settings.frame.album_id and any(album.id == settings.frame.album_id for album in albums)
+            settings.frame.album_id
+            and set(settings.frame.album_ids) <= {album.id for album in albums}
         )
         eligibility = runtime.photo_eligibility(settings.frame, photos)
         eligible = eligibility.eligible
@@ -742,9 +743,12 @@ def create_app(
     async def start_album_change(request: Request) -> JSONResponse:
         try:
             payload = await request.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("album_id"), str):
+            if not isinstance(payload, dict):
                 raise ValueError("Choose an album from the loaded list")
-            state = album_change.start(payload["album_id"])
+            ids = payload.get("album_ids", [payload.get("album_id")])
+            if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+                raise ValueError("Choose albums from the loaded list")
+            state = album_change.start(ids)
         except ValueError as exc:
             return JSONResponse({"message": str(exc)}, status_code=409)
         return JSONResponse(state, status_code=202)
@@ -768,7 +772,7 @@ def create_app(
     @app.post("/api/album/refresh")
     def start_album_refresh() -> JSONResponse:
         try:
-            album_id = repository.load().frame.album_id
+            album_id = repository.load().frame.album_ids
             if not album_id:
                 raise ValueError("Choose an album before refreshing its photos")
             state = album_change.start(album_id, refresh=True)

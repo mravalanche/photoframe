@@ -36,6 +36,7 @@ from ..selector import (
 from ..settings import SecretStore, SettingsRepository
 from ..updater.maintenance import MaintenanceError, MaintenanceGate
 from .album_load import AlbumLoad, AlbumLoadCancelled
+from .collection import fetch_collection
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,7 @@ class Runtime:
                     self._library_load = load
             try:
                 photos = (
-                    self.provider().list_photos(settings.frame.album_id)
+                    fetch_collection(self.provider(), settings.frame.album_ids, load)
                     if settings.frame.album_id
                     else []
                 )
