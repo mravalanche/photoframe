@@ -13,6 +13,7 @@ import hashlib
 import os
 import shutil
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -33,13 +34,16 @@ class PhotoCache:
         self.path = data_dir / "photo-cache"
         self.max_bytes = max_bytes
         self._lock = RLock()
+        self._verified: dict[Path, int] = {}
+        self._evict_until(max_bytes, exclude=Path())
 
     @staticmethod
     def _name(key: str) -> str:
         return hashlib.sha256(key.encode()).hexdigest() + ".image"
 
     def _file(self, key: str) -> Path:
-        return self.path / self._name(key)[:2] / self._name(key)
+        name = self._name(key)
+        return self.path / name[:2] / name
 
     def _decodability_file(self, key: str) -> Path:
         return self._file(key).with_suffix(".decodable")
@@ -55,10 +59,55 @@ class PhotoCache:
                 content = path.read_bytes()
                 # atime is unreliable on many Pi filesystems; use mtime as an
                 # LRU marker instead, without changing the file contents.
+                verified = self._verified.get(path) == path.stat().st_ctime_ns
                 os.utime(path, None)
+                if verified:
+                    self._verified[path] = path.stat().st_ctime_ns
                 return content
             except FileNotFoundError:
                 return None
+
+    def intact(self, key: str) -> bool:
+        """Check each file once after restart and after any subsequent change."""
+        with self._lock:
+            path = self._file(key)
+            try:
+                info = path.stat()
+                if not 0 < info.st_size <= 32 * 1024 * 1024:
+                    return False
+                if self._verified.get(path) == info.st_ctime_ns:
+                    return True
+                expected = path.with_suffix(".sha256").read_text(encoding="ascii")
+                if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                    return False
+                self._verified[path] = info.st_ctime_ns
+                return True
+            except (OSError, UnicodeError):
+                return False
+
+    def adopt_legacy(self, key: str, check: Callable[[bytes], bool]) -> bool:
+        """Upgrade a pre-integrity cache entry only after a full decode."""
+        with self._lock:
+            path = self._file(key)
+            if not path.exists() or path.with_suffix(".sha256").exists():
+                return False
+            source = self.get(key, max_bytes=32 * 1024 * 1024)
+            if not source or not check(source):
+                return False
+            atomic_write(
+                path.with_suffix(".sha256"), hashlib.sha256(source).hexdigest().encode(), mode=0o600
+            )
+            self._verified[path] = path.stat().st_ctime_ns
+            return True
+
+    def retain(self, keys: set[str]) -> None:
+        names = {self._name(key) for key in keys}
+        with self._lock:
+            for path in self.path.rglob("*.image"):
+                if path.name not in names:
+                    path.unlink(missing_ok=True)
+                    path.with_suffix(".sha256").unlink(missing_ok=True)
+                    self._verified.pop(path, None)
 
     def stats(self) -> CacheStats:
         with self._lock:
@@ -68,8 +117,10 @@ class PhotoCache:
                 return CacheStats(0, 0)
             return CacheStats(len(entries), sum(p.stat().st_size for p in entries))
 
-    def put(self, key: str, content: bytes) -> None:
+    def put(self, key: str, content: bytes, *, evict: bool = True) -> None:
         with self._lock:
+            if not evict and self.stats().bytes + len(content) > self.max_bytes:
+                return
             self._put(key, content)
 
     def decodability(self, key: str) -> bool | None:
@@ -93,12 +144,15 @@ class PhotoCache:
 
     def set_max_bytes(self, value: int) -> None:
         with self._lock:
+            if self.max_bytes == value:
+                return
             self.max_bytes = value
             self._evict_until(value, exclude=Path())
 
     def clear(self) -> None:
         """Atomically detach the complete cache before removing its contents."""
         with self._lock:
+            self._verified.clear()
             # A prior interrupted reset may have detached the cache before its
             # recursive removal failed. Retrying reset must finish that cleanup.
             for detached in self.path.parent.glob(f".{self.path.name}.reset-*"):
@@ -136,7 +190,11 @@ class PhotoCache:
         target = self._file(key)
         existing = target.stat().st_size if target.exists() else 0
         self._evict_until(self.max_bytes - len(content) + existing, exclude=target)
-        atomic_write(target, content)
+        atomic_write(target, content, mode=0o600)
+        atomic_write(
+            target.with_suffix(".sha256"), hashlib.sha256(content).hexdigest().encode(), mode=0o600
+        )
+        self._verified[target] = target.stat().st_ctime_ns
 
     def _evict_until(self, permitted_bytes: int, exclude: Path) -> None:
         stats = self.stats()
@@ -153,6 +211,8 @@ class PhotoCache:
             try:
                 size = path.stat().st_size
                 path.unlink()
+                path.with_suffix(".sha256").unlink(missing_ok=True)
+                self._verified.pop(path, None)
                 remaining -= size
             except FileNotFoundError:
                 pass

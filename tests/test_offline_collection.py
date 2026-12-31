@@ -1,0 +1,257 @@
+"""Simulated panel, real settings/catalogue/cache files, deterministic worker ticks."""
+
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from threading import Event
+from time import monotonic
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from photoframe.models import (
+    Album,
+    AppSettings,
+    DisplayDriver,
+    Photo,
+    PhotoFraming,
+    PhotoMetadata,
+    PhotoOrder,
+    ScheduleMode,
+    ShuffleMode,
+)
+from photoframe.providers import AccessDenied, ProviderError
+from photoframe.services.configuration import ConfigurationService
+from photoframe.settings import SettingsRepository
+from photoframe.web import create_app
+
+
+class Library:
+    def __init__(self):
+        self.albums = {"a": list("abcd"), "b": list("bcdefg"), "c": ["x", "y"]}
+        self.failure: ProviderError | None = None
+        self.requests = []
+        buffer = BytesIO()
+        with Image.new("RGB", (24, 12), "blue") as image:
+            image.save(buffer, "JPEG")
+        self.source = buffer.getvalue()
+
+    def validate_connection(self):
+        return "Connected"
+
+    def list_albums(self):
+        return [Album(id=key, name=key) for key in self.albums]
+
+    def list_photos(self, album_id):
+        self.requests.append(album_id)
+        if self.failure:
+            raise self.failure
+        return [
+            Photo(
+                id=key,
+                filename="holiday.jpg",
+                metadata=PhotoMetadata(place="Private", latitude=45, longitude=30),
+            )
+            for key in self.albums[album_id]
+        ]
+
+    def original(self, photo_id):
+        self.requests.append(photo_id)
+        if self.failure:
+            raise self.failure
+        return self.source, "image/jpeg"
+
+    thumbnail = render_preview = original
+
+
+class Panel:
+    def __init__(self):
+        self.calls = 0
+
+    def show(self, image):
+        assert image.size == (64, 32)
+        self.calls += 1
+
+
+def application(directory, library):
+    app = create_app(directory, lambda _: library)
+    runtime = app.state.runtime
+    runtime.display = Panel()
+    service = ConfigurationService(runtime.repository, runtime.secrets, runtime, directory)
+    return runtime, service, TestClient(app, headers={"Origin": "http://testserver"})
+
+
+def setup(directory, library):
+    settings = AppSettings()
+    settings.device.display_driver = DisplayDriver.MOCK
+    settings.device.set_display_size(64, 32)
+    settings.verification.ok = True
+    settings.frame.schedule_mode = ScheduleMode.INTERVAL
+    settings.frame.rotation_seconds = 30
+    settings.frame.schedule_anchor = datetime(2026, 1, 1, tzinfo=UTC)
+    settings.frame.photo_order = PhotoOrder.SHUFFLE
+    settings.frame.shuffle_seed = 42
+    settings.frame.shuffle_mode = ShuffleMode.ALBUM
+    settings.refresh.cache_prefetch_count = 4
+    settings.refresh.retry_seconds = 180
+    SettingsRepository(directory).save(settings)
+    runtime, service, client = application(directory, library)
+    runtime.refresh_albums()
+    service.select_album(["a", "b"])
+    return runtime, service, client
+
+
+def tick(runtime, slot):
+    anchor = runtime.repository.load().frame.schedule_anchor
+    runtime.refresh_lifecycle(anchor + timedelta(seconds=slot * 30))
+    deadline = monotonic() + 5
+    while runtime.renderer.hardware_busy:
+        assert monotonic() < deadline
+        Event().wait(0.005)
+    return runtime.repository.load().refresh_status
+
+
+def test_online_stop_offline_restart_eviction_and_recovery(tmp_path):
+    library = Library()
+    runtime, service, client = setup(tmp_path, library)
+    assert runtime.cache_stats().files == 4
+    service.save_framing("b", PhotoFraming(fit_mode="fit", matte="blur"))
+    service.set_hidden("g", True)
+    (catalog,) = tmp_path.glob("catalog-*.json")
+    assert b"Private" not in catalog.read_bytes() and b"latitude" not in catalog.read_bytes()
+    assert not catalog.stat().st_mode & 0o077
+    stamp = catalog.stat().st_mtime_ns
+    first = tick(runtime, 1)
+    assert len(first.history) == 1 and len(first.rotation.albums.seen) == 1
+    assert stamp == catalog.stat().st_mtime_ns
+    client.close()
+    del runtime, service, client
+
+    library.failure = ProviderError("offline")
+    library.requests.clear()
+    runtime, _service, client = application(tmp_path, library)
+    assert runtime.offline and len(runtime.photos) == 7
+    assert client.get("/partials/workspace").status_code == 200
+    assert client.get("/thumbnail/a").status_code == 200
+    assert library.requests == []
+    assert tick(runtime, 1).rotation == first.rotation
+    assert library.requests == ["a"]
+    state = tick(runtime, 2)
+    assert len(state.rotation.albums.seen) == 2
+    assert state.last_rendered_photo_id != first.last_rendered_photo_id
+    runtime.cache._file(runtime._cache_key("a")).unlink()
+    runtime.cache._file(runtime._cache_key("b")).write_bytes(b"damaged")
+    for slot in (3, 4, 5, 6):
+        state = tick(runtime, slot)
+        assert state.history[0].photo_id in {"c", "d"}
+        assert state.history[0].photo_id != state.history[1].photo_id
+    assert len(state.history) == 6 and library.requests == ["a"]
+    assert "2 available offline" in client.get("/partials/frame-status").text
+    assert "unavailable offline" in client.post("/photo/preview", data={"photo_id": "a"}).text
+    library.failure = None
+    library.albums = {"a": list("bh"), "b": list("bgdi")}
+    state = tick(runtime, 10)
+    assert not runtime.offline and state.last_error is None
+    assert len(state.history) == 7
+    assert tick(runtime, 10).history == state.history
+    assert runtime.display.calls == 6
+    assert len(runtime.photos) == 5 and runtime.photo("b").album_ids == ["a", "b"]
+    assert runtime.photo("c") is None and client.get("/thumbnail/c").status_code == 404
+    assert runtime.cache.intact(runtime._cache_key("b"))
+    frame = runtime.repository.load().frame
+    assert frame.preference("g").hidden and frame.preference("b").matte == "blur"
+    assert runtime.offline_ids(frame, runtime.photos) == set("bhdi")
+    assert len(list(tmp_path.glob("catalog-*.json"))) == 1
+
+
+def test_catalog_damage_and_empty_authoritative_refresh(tmp_path):
+    library = Library()
+    runtime, _, _ = setup(tmp_path, library)
+    (catalog,) = tmp_path.glob("catalog-*.json")
+    catalog.write_bytes(b"{}")
+    runtime, service, client = application(tmp_path, library)
+    assert not runtime.photos
+    assert "damaged" in client.get("/partials/workspace").text
+    tick(runtime, 0)
+    assert len(runtime.photos) == 7
+    library.albums = {"a": [], "b": []}
+    service.refresh_current_album()
+    assert not runtime.photos
+    assert "waiting for a usable photo" in client.get("/partials/frame-status").text
+    again, _, _ = application(tmp_path, library)
+    assert not again.photos and not again.catalog_error
+
+
+def test_access_revocation_and_reset_clear_history_and_catalog(tmp_path):
+    library = Library()
+    runtime, service, client = setup(tmp_path, library)
+    assert tick(runtime, 1).history
+    library.failure = AccessDenied("access denied")
+    with pytest.raises(AccessDenied):
+        service.refresh_current_album()
+    assert not runtime.photos and not runtime.repository.load().refresh_status.history
+    assert not list(tmp_path.glob("catalog-*.json")) and not runtime.cache.stats().files
+    assert client.get("/thumbnail/b").status_code == 404
+    assert not runtime.restore_catalog()
+    library.failure = None
+    runtime.refresh_albums()
+    service.select_album(["a", "b"])
+    assert list(tmp_path.glob("catalog-*.json"))
+    service.reset(can_restart=False)
+    assert not runtime.photos and not list(tmp_path.glob("catalog-*.json"))
+    assert not runtime.restore_catalog()
+
+
+def test_failed_publication_and_full_cache_do_not_evict_the_working_set(tmp_path, monkeypatch):
+    library = Library()
+    runtime, service, _ = setup(tmp_path, library)
+    before = runtime.repository.load()
+    old = runtime.offline_ids(before.frame, runtime.photos)
+    monkeypatch.setattr(runtime.cache, "set_max_bytes", lambda _: None)
+    runtime.cache.max_bytes = runtime.cache.stats().bytes
+
+    def fail(*args, **kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr("photoframe.services.catalog.atomic_write", fail)
+    with pytest.raises(OSError, match="no space"):
+        service.select_album(["c"])
+    assert runtime.repository.load() == before
+    assert runtime.offline_ids(before.frame, runtime.photos) == old
+    assert runtime.cache.stats().bytes == runtime.cache.max_bytes
+    assert runtime.restore_catalog() and runtime.photo("b")
+
+
+def test_full_cache_switch_refills_only_after_commit(tmp_path, monkeypatch):
+    library = Library()
+    runtime, service, _ = setup(tmp_path, library)
+    monkeypatch.setattr(runtime.cache, "set_max_bytes", lambda _: None)
+    runtime.cache.max_bytes = runtime.cache.stats().bytes
+    service.select_album(["c"])
+    assert runtime.offline_ids(runtime.repository.load().frame, runtime.photos) == {"x", "y"}
+    assert runtime.cache.stats().files == 2
+
+
+def test_delayed_thumbnail_cannot_survive_refresh(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    library = Library()
+    runtime, service, client = setup(tmp_path, library)
+    entered, release = Event(), Event()
+
+    def blocked(key):
+        entered.set()
+        assert release.wait(5)
+        return library.original(key)
+
+    monkeypatch.setattr(library, "thumbnail", blocked)
+    with ThreadPoolExecutor() as pool:
+        response = pool.submit(client.get, "/thumbnail/a")
+        assert entered.wait(5)
+        try:
+            library.albums["a"].remove("a")
+            service.refresh_current_album()
+        finally:
+            release.set()
+        assert response.result(5).status_code == 404
+    assert not runtime.photo("a")

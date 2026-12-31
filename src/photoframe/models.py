@@ -364,6 +364,7 @@ class RefreshStatus(BaseModel):
     display_snapshot_token: str | None = None
     display_snapshot_metadata: PhotoMetadata | None = None
     last_render_error: str | None = None
+    catalog_digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     rotation: RotationState = Field(default_factory=RotationState)
     history: list[DisplayEvent] = Field(default_factory=list, max_length=50)
 

@@ -7,6 +7,14 @@ class ProviderError(RuntimeError):
     pass
 
 
+class AlbumUnavailable(ProviderError):
+    """A particular album was deleted or unshared."""
+
+
+class AccessDenied(ProviderError):
+    """The provider explicitly denied access or confirmed a missing resource."""
+
+
 @runtime_checkable
 class PhotoProvider(Protocol):
     def validate_connection(self) -> str: ...

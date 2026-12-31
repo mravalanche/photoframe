@@ -19,7 +19,12 @@ from ..buttons import ButtonListener
 from ..cache import CacheStats, PhotoCache
 from ..diagnostics import DiagnosticLog
 from ..display import InkyDisplay, apply_profile, discover_inky
-from ..image_processing import ImageProcessingError, image_is_decodable, prepare_for_display
+from ..image_processing import (
+    ImageProcessingError,
+    decode_image,
+    image_is_decodable,
+    prepare_for_display,
+)
 from ..lifecycle import RefreshCoordinator
 from ..models import (
     Album,
@@ -31,18 +36,26 @@ from ..models import (
     PhotoOrder,
 )
 from ..persistence import atomic_write
-from ..providers import PhotoProvider, ProviderError, ProviderResolver
+from ..providers import (
+    AccessDenied,
+    AlbumUnavailable,
+    PhotoProvider,
+    ProviderError,
+    ProviderResolver,
+)
 from ..renderer import MockRenderCoordinator, RenderService
 from ..rotation import RotationState, choose, reconcile
 from ..schedule import catch_up_occurrence
 from ..selector import (
     EligibilitySummary,
     classify_photos,
+    eligible_photos,
     shuffled_photo_ids,
 )
 from ..settings import SecretStore, SettingsRepository
 from ..updater.maintenance import MaintenanceError, MaintenanceGate
 from .album_load import AlbumLoad, AlbumLoadCancelled
+from .catalog import CatalogStore
 from .collection import fetch_collection
 
 
@@ -110,6 +123,7 @@ class Runtime:
         self.albums: list[Album] = []
         self.photos: list[Photo] = []
         self._loaded = False
+        self.account_generation = 0
         self.selected_preview_id: str | None = None
         self._preserved_display_photo: Photo | None = None
         self._prepared_display: _PreparedDisplay | None = None
@@ -119,6 +133,10 @@ class Runtime:
         self._buttons: ButtonListener | None = None
         self._buttons_lock = Lock()
         self.cache = PhotoCache(settings.data_dir, self.repository.load().refresh.cache_max_bytes)
+        self.catalog = CatalogStore(settings.data_dir)
+        self._verdicts: dict[str, bool] = {}
+        self.offline = False
+        self.catalog_error: str | None = None
         self.refresh_coordinator = RefreshCoordinator(self, self.diagnostics)
         self._runtime_lock = RLock()
         self._library_load_lock = Lock()
@@ -140,6 +158,9 @@ class Runtime:
     def _show_prepared(self, image: Image.Image) -> None:
         with self._runtime_lock:
             display = self.display
+            prepared = self._prepared_display
+            if not prepared or not prepared.photo or not self.photo(prepared.photo.id):
+                raise RuntimeError("Photo no longer available")
         if not display:
             raise RuntimeError("No physical display is available")
         display.show(image)
@@ -201,10 +222,15 @@ class Runtime:
     ) -> None:
         """Promote only completed output; draft or failed preparations never replace it."""
         with self._runtime_lock:
-            prepared = self._prepared_display
-            if not prepared or not prepared.photo or prepared.photo.id != photo_id:
-                return
-            preview = prepared.image.copy()
+            self._publish_display(photo_id, scheduled)
+
+    def _publish_display(
+        self, photo_id: str, scheduled: Callable[[AppSettings], None] | None
+    ) -> None:
+        prepared = self._prepared_display
+        if not prepared or not prepared.photo or prepared.photo.id != photo_id:
+            return
+        preview = prepared.image.copy()
         event = DisplayEvent(
             id=secure_random.token_hex(16),
             photo_id=photo_id,
@@ -303,8 +329,19 @@ class Runtime:
         return self.provider_resolver(self.repository.load().provider.kind)
 
     def refresh_albums(self) -> list[Album]:
-        albums = self.provider().list_albums()
+        generation = self.account_generation
+        scope = self.repository.load().frame.photo_scope
+        try:
+            albums = self.provider().list_albums()
+        except AccessDenied:
+            self.deny_access(scope)
+            raise
         with self._runtime_lock:
+            if (
+                generation != self.account_generation
+                or scope != self.repository.load().frame.photo_scope
+            ):
+                raise ProviderError("The photo account changed")
             self.albums = albums
             self.loaded = True
             return list(self.albums)
@@ -321,38 +358,180 @@ class Runtime:
             return load.cancel()
         return False
 
+    def restore_catalog(self) -> bool:
+        """Restore local metadata before accepting requests or contacting Immich."""
+        with self._runtime_lock:
+            settings = self.repository.load()
+            if not settings.frame.albums or not settings.refresh_status.catalog_digest:
+                return False
+            try:
+                catalog = self.catalog.read(settings)
+            except (OSError, ValueError):
+                self.catalog_error = "The local photo list is damaged. Reconnect to rebuild it."
+                self.loaded = True
+                return False
+            self.photos = catalog.photos
+            self._verdicts = catalog.supported
+            self.albums = [
+                Album(id=item.id, name=item.name or "Unnamed album")
+                for item in settings.frame.albums
+            ]
+            self.loaded = True
+            self.offline = True
+            return True
+
+    def offline_ids(self, frame: FrameSettings, photos: list[Photo]) -> set[str]:
+        return {
+            photo.id
+            for photo in photos
+            if frame.allows(photo)
+            and self._verdicts.get(photo.id, True)
+            and self.cache.intact(f"{frame.photo_scope}:{photo.id}")
+        }
+
+    def prepare_collection(
+        self,
+        settings: AppSettings,
+        photos: list[Photo],
+        load: AlbumLoad | None,
+        *,
+        retry: bool = False,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> tuple[list[Photo], dict[str, bool]]:
+        """Scan once, with a private set of verdicts and no eviction of active originals."""
+        frame = settings.frame
+        self.cache.set_max_bytes(settings.refresh.cache_max_bytes)
+        verdicts = {}
+        report = load.progress if load else progress
+        visible = [photo for photo in photos if frame.allows(photo)]
+        total = len(visible)
+        if report:
+            report(0, total)
+        provider = self.provider() if visible else None
+        prefetch_ids = {
+            photo.id
+            for photo in eligible_photos(visible, frame)[: settings.refresh.cache_prefetch_count]
+        }
+        for index, photo in enumerate(visible, 1):
+            if load:
+                load.checkpoint()
+            key = f"{frame.photo_scope}:{photo.id}"
+            known = self._verdicts.get(photo.id)
+            if known is None:
+                known = self.cache.decodability(key)
+            prefetch = photo.id in prefetch_ids
+            if provider and (
+                known is None
+                or (not known and retry)
+                or (known and prefetch and not self.cache.intact(key))
+            ):
+                with self._eligibility_lock:
+                    try:
+                        self._source(provider, photo.id, key, store=prefetch, evict=False)
+                    except ImageProcessingError:
+                        known = False
+                    else:
+                        known = True
+            verdicts[photo.id] = bool(known)
+            if report:
+                report(index, total)
+        for photo in photos:
+            if photo.id not in verdicts and photo.id in self._verdicts:
+                verdicts[photo.id] = self._verdicts[photo.id]
+        return self._eligible(photos, frame, verdicts), verdicts
+
+    @staticmethod
+    def _eligible(
+        photos: list[Photo], frame: FrameSettings, verdicts: dict[str, bool]
+    ) -> list[Photo]:
+        return classify_photos(photos, frame, lambda p: verdicts.get(p.id, False)).eligible
+
     def refresh_photos(self) -> list[Photo]:
         with self._library_load_lock:
+            generation = self.account_generation
             settings = self.repository.load()
-            load = AlbumLoad(settings.frame.album_id or "", settings.frame.album_name)
+            if not settings.frame.albums:
+                return []
+            load = AlbumLoad(
+                settings.frame.album_id or "",
+                settings.frame.album_name,
+                album_ids=settings.frame.album_ids,
+            )
             with self._claim_lock:
                 if self._album_change_inflight:
                     raise AlbumLoadCancelled
                 with self._runtime_lock:
                     self._library_load = load
             try:
-                photos = (
-                    fetch_collection(self.provider(), settings.frame.album_ids, load)
-                    if settings.frame.album_id
-                    else []
-                )
-                self.photo_eligibility(
-                    settings.frame, photos, load.progress, checkpoint=load.checkpoint
-                )
+                if self.offline or not self.loaded:
+                    self.refresh_albums()
+                photos = fetch_collection(self.provider(), settings.frame.album_ids, load)
+                eligible, verdicts = self.prepare_collection(settings, photos, load)
+                eligible_ids = {p.id for p in eligible}
+
+                def update(saved: AppSettings) -> None:
+                    if (
+                        generation != self.account_generation
+                        or settings.frame != saved.frame
+                        or settings.provider != saved.provider
+                    ):
+                        raise AlbumLoadCancelled
+                    if saved.frame.starting_photo_id not in eligible_ids:
+                        saved.frame.starting_photo_id = None
+                    if saved.frame.photo_order == PhotoOrder.SHUFFLE:
+                        saved.frame.shuffle_photo_ids = shuffled_photo_ids(eligible, saved.frame)
+                    status = saved.refresh_status
+                    status.rotation = reconcile(eligible, saved.frame, status.rotation)
+
                 with load.committing():
-                    with self._runtime_lock:
-                        self.photos = photos
-                    self.reconcile_shuffle()
-                load.finish("complete", "Your album is ready")
+                    preview = self.preview_id()
+                    self.commit_album(
+                        photos,
+                        self.preserved_display_photo(),
+                        update,
+                        verdicts=verdicts,
+                        preview_id=preview if preview in eligible_ids else None,
+                    )
+                load.finish("complete", f"{len(eligible)} photos in rotation")
                 return list(photos)
             except AlbumLoadCancelled:
                 load.finish("cancelled", "Album loading cancelled")
+                raise
+            except (AccessDenied, AlbumUnavailable):
+                self.deny_access(settings.frame.photo_scope)
+                load.finish("failed", "Access lost. Check the selected albums and API key.")
                 raise
             except Exception:
                 load.finish(
                     "failed", "Photos could not be loaded. Check the photo source and try again."
                 )
                 raise
+
+    def deny_access(self, scope: str) -> None:
+        def forget(saved: AppSettings) -> None:
+            status = saved.refresh_status
+            status.catalog_digest = None
+            status.history = []
+            saved.frame.shuffle_photo_ids = []
+            saved.frame.starting_photo_id = None
+            status.rotation = RotationState()
+            status.display_snapshot_token = None
+            status.display_snapshot_metadata = None
+            status.last_rendered_photo_id = None
+            status.last_error = "Access lost. Check the selected albums and API key."
+            status.next_attempt_at = datetime.now(UTC) + timedelta(
+                seconds=saved.refresh.retry_seconds
+            )
+
+        with self._eligibility_lock, self._runtime_lock:
+            if self.repository.load().frame.photo_scope != scope:
+                return
+            try:
+                self.repository.update(forget)
+            finally:
+                self.clear_account_data()
+            self.catalog_error = "Access lost. Check the selected albums and API key."
+            self.offline = True
 
     def reconcile_shuffle(self, *, anchor_id: str | None = None, fresh: bool = False) -> None:
         """Persist a stable shuffled deck after settings or eligibility changes."""
@@ -393,25 +572,61 @@ class Runtime:
         displayed: Photo | None,
         change: Callable[[AppSettings], None],
         *,
+        verdicts: dict[str, bool],
         preview_id: str | None = None,
     ) -> None:
         prepared_catalog = list(photos)
+
+        def publish(settings: AppSettings) -> None:
+            change(settings)
+            settings.refresh_status.catalog_digest = self.catalog.stage(
+                settings, prepared_catalog, verdicts
+            )
+
         with self._runtime_lock:
-            self.repository.update(change)
+            saved = self.repository.update(publish)
+            self.offline = False
+            self.catalog_error = None
+            self._startup_catalog_restore_pending = False
+            self._verdicts = verdicts
+            with suppress(OSError):
+                self.cache.retain(
+                    {f"{saved.frame.photo_scope}:{photo.id}" for photo in prepared_catalog}
+                )
+                self.catalog.prune(saved.refresh_status.catalog_digest)
             self._preserved_display_photo = displayed
             self.photos = prepared_catalog
             self.selected_preview_id = preview_id
+
+    def refill_after_switch(self, eligible: list[Photo]) -> None:
+        """Only after publication may the replacement displace old cache entries."""
+        settings = self.repository.load()
+        try:
+            for photo in eligible[: settings.refresh.cache_prefetch_count]:
+                if not self.cache.intact(f"{settings.frame.photo_scope}:{photo.id}"):
+                    self.cache_photo(photo.id)
+        except (ProviderError, OSError, ImageProcessingError) as exc:
+            self.offline = True
+            self.record_worker_failure(exc)
 
     def clear_photos(self) -> None:
         """Clear the loaded photo catalog without exposing runtime locking."""
         with self._runtime_lock:
             self.photos = []
+            self._verdicts = {}
+            self.offline = False
+            self.catalog_error = None
 
     def clear_account_data(self) -> None:
         """Drop content and display metadata when the photo account changes."""
-        with self._runtime_lock:
+        with self._eligibility_lock, self._runtime_lock:
+            self.account_generation += 1
+            self._library_load = None
             self.albums = []
             self.photos = []
+            self._verdicts = {}
+            self.offline = False
+            self.catalog_error = None
             self.selected_preview_id = None
             self._preserved_display_photo = None
             self._prepared_display = None
@@ -419,6 +634,7 @@ class Runtime:
             self.renderer.reset(forget_display=True)
         with suppress(FileNotFoundError):
             self.display_snapshot_path.unlink()
+        self.catalog.prune()
         self.cache.clear()
 
     def replace_photos(self, photos: list[Photo]) -> None:
@@ -447,20 +663,21 @@ class Runtime:
         return f"{self.repository.load().frame.photo_scope}:{photo_id}"
 
     def known_unsupported(self, photo_id: str) -> bool:
+        if photo_id in self._verdicts:
+            return not self._verdicts[photo_id]
         return self.cache.decodability(self._cache_key(photo_id)) is False
 
     def photo_is_decodable(self, photo_id: str, *, retry_unsupported: bool = False) -> bool:
-        """Verify an asset once, persisting the installed-pipeline verdict."""
-        key = self._cache_key(photo_id)
-        # Status requests for the current album must not wait behind a network
-        # download being checked for a candidate album.
-        known = self.cache.decodability(key)
-        if known is not None and not (retry_unsupported and not known):
+        known = self._verdicts.get(photo_id)
+        if known is not None and (known or not retry_unsupported):
             return known
+        key = self._cache_key(photo_id)
+        known = self.cache.decodability(key)
+        if known is not None and (known or not retry_unsupported):
+            return known
+        if self.offline:
+            return self.cache.intact(key)
         with self._eligibility_lock:
-            known = self.cache.decodability(key)
-            if known is not None and not (retry_unsupported and not known):
-                return known
             try:
                 self.render_source(photo_id)
             except ImageProcessingError:
@@ -470,20 +687,25 @@ class Runtime:
             self.cache.set_decodability(key, supported)
             return supported
 
-    def render_source(self, photo_id: str) -> bytes:
-        """Return bytes the installed renderer can decode, using a provider preview fallback."""
-        source = self.cache_photo(photo_id)
-        if image_is_decodable(source):
-            return source
+    def _source(
+        self, provider: PhotoProvider, photo_id: str, key: str, *, store: bool, evict: bool
+    ) -> bytes:
+        if self.cache.intact(key) or self.cache.adopt_legacy(key, image_is_decodable):
+            cached = self.cache.get(key, max_bytes=32 * 1024 * 1024)
+            if cached is not None:
+                return cached
+        source, _ = provider.original(photo_id)
+        if not image_is_decodable(source):
+            # An Immich JPEG preview can be usable even for HEIC originals.
+            source, _ = provider.render_preview(photo_id)
+            if not image_is_decodable(source):
+                raise ImageProcessingError("The selected photo could not be decoded")
+        if store:
+            self.cache.put(key, source, evict=evict)
+        return source
 
-        # Immich commonly stores originals as HEIC while exposing a generated
-        # JPEG preview. That preview is still a genuine render source for the
-        # frame, so validate and cache it before excluding the asset.
-        fallback, _media_type = self.provider().render_preview(photo_id)
-        if not image_is_decodable(fallback):
-            raise ImageProcessingError("The selected photo could not be decoded")
-        self.cache.put(self._cache_key(photo_id), fallback)
-        return fallback
+    def render_source(self, photo_id: str) -> bytes:
+        return self.cache_photo(photo_id)
 
     def photo_eligibility(
         self,
@@ -606,6 +828,8 @@ class Runtime:
                 max(1, round(target_size[0] * scale)),
                 max(1, round(target_size[1] * scale)),
             )
+        if not self.photo(photo_id) or settings.frame.preference(photo_id).hidden:
+            raise ValueError("Photo no longer available")
         photo = self.photo(photo_id) if not preview else None
         if photo is not None:
             photo = photo.model_copy(deep=True)
@@ -626,16 +850,38 @@ class Runtime:
         return prepared
 
     def cache_photo(self, photo_id: str) -> bytes:
-        """Get an original locally first, then acquire and safely cache it."""
         settings = self.repository.load()
         self.cache.set_max_bytes(settings.refresh.cache_max_bytes)
-        key = self._cache_key(photo_id)
-        cached = self.cache.get(key, max_bytes=32 * 1024 * 1024)
-        if cached is not None:
-            return cached
-        source, _media_type = self.provider().original(photo_id)
-        self.cache.put(key, source)
-        return source
+        key = f"{settings.frame.photo_scope}:{photo_id}"
+        if self.cache.intact(key) or self.cache.adopt_legacy(key, image_is_decodable):
+            cached = self.cache.get(key, max_bytes=32 * 1024 * 1024)
+            if cached is not None:
+                return cached
+        if self.offline:
+            raise ProviderError("This photo is unavailable offline. Reconnect and refresh photos.")
+        with self._eligibility_lock:
+            try:
+                return self._source(self.provider(), photo_id, key, store=True, evict=True)
+            except AccessDenied:
+                self.deny_access(settings.frame.photo_scope)
+                raise
+
+    @contextmanager
+    def image_decode(self) -> Iterator[None]:
+        with self._eligibility_lock:
+            yield
+
+    def offline_rendition(self, photo_id: str, *, preview: bool) -> tuple[bytes, str]:
+        with self._eligibility_lock:
+            if not self.photo(photo_id):
+                raise ProviderError("Photo no longer available")
+            with decode_image(self.cache_photo(photo_id)) as image:
+                size = 1200 if preview else 256
+                image.thumbnail((size, size))
+                image.info.clear()
+                buffer = BytesIO()
+                image.save(buffer, "JPEG", quality=85)
+                return buffer.getvalue(), "image/jpeg"
 
     def cache_stats(self) -> CacheStats:
         self.cache.set_max_bytes(self.repository.load().refresh.cache_max_bytes)
@@ -645,11 +891,22 @@ class Runtime:
         """Clear app data and runtime state, returning any cleanup failures."""
         if self.renderer.hardware_busy:
             raise RuntimeError("Wait for the current frame update to finish before resetting")
+        if self._lifecycle_inflight:
+            self.wait_for_refresh()
         failures: list[str] = []
-        with self._claim_lock, self._runtime_lock:
+        with self._claim_lock, self._eligibility_lock, self._runtime_lock:
+            if (
+                self._lifecycle_inflight
+                or self._interactive_inflight > 1
+                or self.renderer.hardware_busy
+            ):
+                raise RuntimeError(
+                    "Wait for the current frame operation to finish before resetting"
+                )
             for label, clear in (
                 ("saved credential", self.secrets.clear),
                 ("downloaded photo cache", self.cache.clear),
+                ("local catalogue", self.catalog.prune),
             ):
                 try:
                     clear()
@@ -659,15 +916,20 @@ class Runtime:
             with suppress(FileNotFoundError):
                 self.display_snapshot_path.unlink()
             self.repository.save(AppSettings())
+            self.account_generation += 1
+            self._library_load = None
             self.albums = []
             self.photos = []
+            self._verdicts = {}
+            self.offline = False
+            self.catalog_error = None
             self.selected_preview_id = None
             self._preserved_display_photo = None
             self._prepared_display = None
             self._loaded = False
             self._startup_catalog_restore_pending = True
             self.display = None
-            self.renderer.reset()
+            self.renderer.reset(forget_display=True)
         with self._buttons_lock:
             self._sync_buttons()
         return failures
@@ -681,45 +943,32 @@ class Runtime:
 
     def _refresh_lifecycle(self, now: datetime | None = None) -> bool:
         with self._claim_lock:
-            if self._lifecycle_inflight or self._album_change_inflight:
+            if (
+                self._lifecycle_inflight
+                or self._album_change_inflight
+                or self._interactive_inflight
+            ):
                 return False
             self._lifecycle_inflight = True
             self._refresh_idle.clear()
         try:
             settings = self.repository.load()
-            _albums, photos = self.catalog_snapshot()
-            if settings.frame.album_id and not photos:
-                current = now or datetime.now(UTC)
-                # Bypass a persisted success schedule exactly once after process
-                # startup. A failed restoration then obeys its retry deadline.
-                startup_bypass = (
-                    self._startup_catalog_restore_pending
-                    and settings.refresh_status.consecutive_failures == 0
-                    and settings.refresh_status.last_error is None
-                )
+            if (
+                self._startup_catalog_restore_pending
+                and settings.frame.albums
+                and (not self.photos or self.offline)
+            ):
+                if not self.photos:
+                    self.restore_catalog()
+                if (
+                    not settings.refresh_status.consecutive_failures
+                    and not settings.refresh_status.last_error
+                ):
+                    settings.refresh_status.next_attempt_at = None
                 self._startup_catalog_restore_pending = False
-                restore_due = startup_bypass or RefreshCoordinator.due(settings, current)
-                if restore_due:
-                    try:
-                        self.refresh_photos()
-                    except (ProviderError, RuntimeError, OSError) as exc:
-                        self.diagnostics.record("catalog.failed", exc)
-                        message = str(exc)[:500]
-
-                        def record_restart_failure(saved):
-                            status = saved.refresh_status
-                            status.last_attempt_at = current
-                            status.consecutive_failures += 1
-                            status.last_error = message
-                            status.next_attempt_at = current + timedelta(
-                                seconds=saved.refresh.retry_seconds
-                            )
-
-                        self.repository.update(record_restart_failure)
-                        return True
-                    settings = self.repository.load()
             attempted = self.refresh_coordinator.run_if_due(settings, now)
             if attempted:
+                self.offline = bool(settings.refresh_status.last_error)
                 if not settings.refresh_status.last_error:
                     self.diagnostics.record("catalog.refreshed")
                 refreshed = settings.refresh_status
@@ -727,6 +976,11 @@ class Runtime:
                 def save_refresh(saved: AppSettings) -> None:
                     # A manual or physical render may have completed while the
                     # catalog was loading. Keep its snapshot and render status.
+                    if (
+                        settings.provider != saved.provider
+                        or settings.frame.album_ids != saved.frame.album_ids
+                    ):
+                        return
                     status = saved.refresh_status
                     status.last_attempt_at = refreshed.last_attempt_at
                     status.last_success_at = refreshed.last_success_at
@@ -780,6 +1034,7 @@ class Runtime:
             status.rotation,
             self.renderer.rendered_photo_id() or status.last_rendered_photo_id,
             [event.photo_id for event in status.history],
+            available=self.offline_ids(settings.frame, eligible) if self.offline else None,
         )
 
     def _advance_scheduled_render(self, now: datetime | None = None) -> None:
@@ -791,7 +1046,7 @@ class Runtime:
         self.renderer.update(settings.device, current)
         settings = self.repository.load()
         _albums, photos = self.catalog_snapshot()
-        if self.renderer.snapshot().active or self.renderer.hardware_busy or not photos:
+        if self.renderer.snapshot().active or self.renderer.hardware_busy or not self.has_display():
             return
         # Keep the deadline after resume so the catch-up window cannot replay
         # a slot skipped while pinned, including after a restart.
@@ -816,13 +1071,16 @@ class Runtime:
         eligible = self.photo_eligibility(settings.frame, photos).eligible
         proposed = self.scheduled_candidate(settings, eligible)
         if proposed is None:
+            # A slot with no playable alternative is spent, not queued for reconnect.
+            if settings.frame.albums:
+                self.repository.update(
+                    lambda saved: setattr(
+                        saved.refresh_status, "last_attempted_schedule_key", occurrence.key
+                    )
+                )
             return
         candidate, rotation = proposed
         try:
-            # Autonomous output is a physical-frame responsibility. Demo and
-            # off-device development retain their existing manual simulation.
-            if not self.has_display():
-                return
             anchor = settings.frame.schedule_anchor
 
             # Claim the occurrence durably before touching the provider or
@@ -832,6 +1090,34 @@ class Runtime:
                     saved.refresh_status, "last_attempted_schedule_key", occurrence.key
                 )
             )
+
+            # If the network disappeared between refreshes, recover this slot
+            # from disk with one alternate proposal. No failed draw is charged.
+            if not self.offline and not self.cache.intact(
+                f"{settings.frame.photo_scope}:{candidate.id}"
+            ):
+                try:
+                    self.cache_photo(candidate.id)
+                except AccessDenied:
+                    return
+                except (ProviderError, OSError) as exc:
+                    self.offline = True
+                    self.diagnostics.record("catalog.failed", exc)
+
+                    def retry(saved: AppSettings) -> None:
+                        saved.refresh_status.last_error = (
+                            "Photo source unavailable. Check connectivity."
+                        )
+                        saved.refresh_status.consecutive_failures += 1
+                        saved.refresh_status.next_attempt_at = current + timedelta(
+                            seconds=saved.refresh.retry_seconds
+                        )
+
+                    self.repository.update(retry)
+                    alternate = self.scheduled_candidate(settings, eligible)
+                    if alternate is None:
+                        return
+                    candidate, rotation = alternate
 
             def completed(photo_id: str) -> None:
                 def save_completion(saved: AppSettings) -> None:

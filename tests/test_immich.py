@@ -256,3 +256,30 @@ def test_metadata_search_rejects_repeated_page():
         pytest.raises(ProviderError, match="repeated a page"),
     ):
         ImmichProvider("https://immich.test", "key", client).list_photos("album")
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 500, 503])
+def test_authoritative_denial_distinct_from_outage(status):
+    from photoframe.providers import AccessDenied, AlbumUnavailable
+
+    with (
+        httpx.Client(
+            base_url="https://immich.test/api/",
+            transport=httpx.MockTransport(lambda _: httpx.Response(status)),
+        ) as client,
+        pytest.raises(ProviderError) as failure,
+    ):
+        ImmichProvider("https://immich.test", "key", client).list_photos("album")
+    assert isinstance(failure.value, AccessDenied) == (status == 401)
+    assert isinstance(failure.value, AlbumUnavailable) == (status in {403, 404})
+
+
+def test_incomplete_search_is_not_an_empty_album():
+    with (
+        httpx.Client(
+            base_url="https://immich.test/api/",
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
+        ) as client,
+        pytest.raises(ProviderError),
+    ):
+        ImmichProvider("https://immich.test", "key", client).list_photos("album")

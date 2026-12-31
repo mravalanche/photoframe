@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -29,7 +30,13 @@ from ..models import (
     PhotoOrder,
     ScheduleMode,
 )
-from ..providers import ConfiguredProviderResolver, DemoProvider, ProviderError, ProviderResolver
+from ..providers import (
+    AccessDenied,
+    ConfiguredProviderResolver,
+    DemoProvider,
+    ProviderError,
+    ProviderResolver,
+)
 from ..renderer import RenderPhase
 from ..schedule import next_occurrence
 from ..selector import active_selection, next_photo
@@ -131,6 +138,7 @@ def create_app(
     album_change = AlbumChangeJob(configuration)
     if not is_demo:
         runtime.initialise_display()
+        runtime.restore_catalog()
     templates = Jinja2Templates(
         directory=package / "templates",
         # Source-checkout previews can rebuild assets without restarting the app.
@@ -320,8 +328,10 @@ def create_app(
             if selection.next_change_at
             else None
         )
+        available = runtime.offline_ids(settings.frame, eligible)
+        last_sync = settings.refresh_status.last_success_at
         following_photo = next_photo(
-            eligible,
+            [p for p in eligible if p.id in available] if runtime.offline else eligible,
             settings.frame,
             displayed_photo.id if displayed_photo else None,
         )
@@ -354,6 +364,14 @@ def create_app(
             ],
             "credential_saved": secrets.exists(),
             "albums": albums,
+            "offline": runtime.offline,
+            "offline_ids": available,
+            "catalog_error": runtime.catalog_error,
+            "last_sync": last_sync.astimezone(ZoneInfo(settings.device.timezone)).strftime(
+                "%d %b %Y, %H:%M %Z"
+            )
+            if last_sync
+            else None,
             "current_album_available": current_album_available,
             "photos": photos,
             "photo_layout_label": photo_layout_label,
@@ -899,6 +917,7 @@ def create_app(
         photo_id: str, fit_mode: str | None = None, matte: str | None = None
     ) -> Response:
         try:
+            scope = repository.load().frame.photo_scope
             configuration.require_browsable(photo_id)
             saved = repository.load().frame.preference(photo_id)
             framing = PhotoFraming(fit_mode=fit_mode or saved.fit_mode, matte=matte or saved.matte)
@@ -907,6 +926,9 @@ def create_app(
                 output = BytesIO()
                 image.info.clear()
                 image.save(output, format="PNG")
+                if scope != repository.load().frame.photo_scope:
+                    return Response(status_code=404)
+                configuration.require_browsable(photo_id)
                 return Response(
                     output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"}
                 )
@@ -995,32 +1017,55 @@ def create_app(
         configuration.dismiss_render()
         return HTMLResponse("")
 
+    thumbnail_slots = BoundedSemaphore(2)
+
     @app.get("/thumbnail/{photo_id}")
-    def thumbnail(photo_id: str, size: Literal["thumbnail", "preview"] = "thumbnail") -> Response:
-        try:
+    def thumbnail(
+        photo_id: str, size: Literal["thumbnail", "preview"] = "thumbnail", cover: str | None = None
+    ) -> Response:
+        def authorised_scope() -> str | None:
             settings, albums, photos = runtime.workspace_snapshot()
-            available_ids = {photo.id for photo in photos}
-            available_ids.update(
-                album.thumbnail_asset_id for album in albums if album.thumbnail_asset_id
-            )
-            preserved = runtime.preserved_display_photo()
-            if preserved:
-                available_ids.add(preserved.id)
-            if not settings.verification.ok or photo_id not in available_ids:
+            if not settings.verification.ok:
+                return None
+            if cover:
+                allowed = size == "thumbnail" and any(
+                    album.id == cover and album.thumbnail_asset_id == photo_id for album in albums
+                )
+            else:
+                allowed = any(photo.id == photo_id for photo in photos)
+            return settings.frame.photo_scope if allowed else None
+
+        scope = authorised_scope()
+        if not scope:
+            return Response(status_code=404)
+        if not thumbnail_slots.acquire(timeout=10):
+            return Response(status_code=503)
+        try:
+            if runtime.offline:
+                content, media_type = runtime.offline_rendition(photo_id, preview=size == "preview")
+            else:
+                provider = runtime.provider()
+                content, media_type = (
+                    provider.render_preview(photo_id)
+                    if size == "preview"
+                    else provider.thumbnail(photo_id)
+                )
+                if provider is not runtime.demo_provider:
+                    with runtime.image_decode():
+                        content, media_type = public_rendition(content)
+            if scope != authorised_scope():
                 return Response(status_code=404)
-            provider = runtime.provider()
-            content, media_type = (
-                provider.render_preview(photo_id)
-                if size == "preview"
-                else provider.thumbnail(photo_id)
-            )
-            if provider is not runtime.demo_provider:
-                content, media_type = public_rendition(content)
             return Response(
-                content, media_type=media_type, headers={"Cache-Control": "private, max-age=300"}
+                content, media_type=media_type, headers={"Cache-Control": "private, no-store"}
             )
-        except (ProviderError, ImageProcessingError) as exc:
-            return Response(str(exc), status_code=502, media_type="text/plain")
+        except AccessDenied:
+            runtime.deny_access(scope)
+            return Response(status_code=404)
+        except (ProviderError, ImageProcessingError):
+            return Response("Photo unavailable", status_code=502, media_type="text/plain")
+
+        finally:
+            thumbnail_slots.release()
 
     @app.get("/health/live")
     @app.head("/health/live")

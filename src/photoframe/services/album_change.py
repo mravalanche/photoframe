@@ -5,6 +5,7 @@ from __future__ import annotations
 from threading import Lock, Thread
 from typing import TYPE_CHECKING
 
+from ..providers import AccessDenied, AlbumUnavailable
 from .album_load import AlbumLoad, AlbumLoadCancelled
 from .collection import selection
 
@@ -16,6 +17,7 @@ class AlbumChangeJob:
     def __init__(self, configuration: ConfigurationService) -> None:
         self.configuration = configuration
         self._lock = Lock()
+        self._generation = configuration.runtime.account_generation
         self._latest: AlbumLoad | None = None
         self._current: AlbumLoad | None = None
         self._pending: AlbumLoad | None = None
@@ -23,6 +25,8 @@ class AlbumChangeJob:
 
     def snapshot(self) -> dict:
         with self._lock:
+            if self._generation != self.configuration.runtime.account_generation:
+                return {"active": False, "phase": "idle"}
             return self._latest.snapshot() if self._latest else {"active": False, "phase": "idle"}
 
     def cancel(self, job_id: str) -> bool:
@@ -57,6 +61,7 @@ class AlbumChangeJob:
             if self._pending:
                 self._pending.cancel()
             runtime.cancel_library_load()
+            self._generation = runtime.account_generation
             self._latest = self._pending = AlbumLoad(
                 ids[0], label, album_ids=ids, waiting=self._running, refresh=refresh
             )
@@ -92,6 +97,8 @@ class AlbumChangeJob:
                         )
                 phase = "complete"
                 message += ". The picture on your frame stays unchanged."
+            except (AccessDenied, AlbumUnavailable):
+                phase, message = "failed", "Access lost. Check your albums and API key."
             except AlbumLoadCancelled:
                 phase, message = "cancelled", "Album loading cancelled"
             except Exception:

@@ -31,6 +31,7 @@ from ..models import (
     ScheduleMode,
     ShuffleMode,
 )
+from ..providers import AccessDenied, AlbumUnavailable
 from ..renderer import RenderPhase, RenderState
 from ..rotation import RotationState, reconcile
 from ..schedule import hold_deadline
@@ -152,6 +153,7 @@ class ConfigurationService:
 
                     def invalidate(settings: AppSettings) -> None:
                         settings.verification.ok = False
+                        settings.provider.server_url = None
                         settings.frame.album_id = None
                         settings.frame.album_name = None
                         settings.frame.starting_photo_id = None
@@ -173,7 +175,12 @@ class ConfigurationService:
                     self.repository.update(connection_change)
             else:
                 self.repository.update(lambda settings: setattr(settings.verification, "ok", False))
-            message = self.runtime.provider().validate_connection()
+            scope = self.repository.load().frame.photo_scope
+            try:
+                message = self.runtime.provider().validate_connection()
+            except AccessDenied:
+                self.runtime.deny_access(scope)
+                raise
             checked_at = datetime.now(UTC)
 
             def record_success(settings: AppSettings) -> None:
@@ -183,7 +190,8 @@ class ConfigurationService:
 
             self.repository.update(record_success)
             self.runtime.refresh_albums()
-            self.runtime.clear_photos()
+            if source_changed:
+                self.runtime.clear_photos()
             self.runtime.diagnostics.record("provider.connected")
             return message
         except Exception as exc:
@@ -214,6 +222,7 @@ class ConfigurationService:
 
     def _refresh_current_album(self, load: AlbumLoad | None = None) -> str:
         self.runtime.wait_for_refresh(checkpoint=load.checkpoint if load else None)
+        generation = self.runtime.account_generation
         previous = self.repository.load()
         if not previous.frame.album_id:
             raise ValueError("Choose an album before refreshing its photos")
@@ -228,14 +237,11 @@ class ConfigurationService:
             if load:
                 load.stage("loading", "Getting the latest photo list from your library")
             photos = fetch_collection(self.runtime.provider(), previous.frame.album_ids, load)
-            eligible = self.runtime.photo_eligibility(
-                previous.frame,
-                photos,
-                load.progress if load else None,
-                retry_unsupported=True,
-                checkpoint=load.checkpoint if load else None,
-            ).eligible
+            eligible, verdicts = self.runtime.prepare_collection(previous, photos, load, retry=True)
             cache = self.runtime.cache_stats()
+        except (AccessDenied, AlbumUnavailable):
+            self.runtime.deny_access(previous.frame.photo_scope)
+            raise
         except AlbumLoadCancelled:
             raise
         except Exception as exc:
@@ -249,7 +255,11 @@ class ConfigurationService:
         refreshed_at = datetime.now(UTC)
 
         def record_refresh(settings: AppSettings) -> None:
-            if settings.provider != previous.provider or settings.frame != previous.frame:
+            if (
+                generation != self.runtime.account_generation
+                or settings.provider != previous.provider
+                or settings.frame != previous.frame
+            ):
                 raise ValueError("Configuration changed while refreshing; try again")
             if settings.frame.starting_photo_id not in eligible_ids:
                 settings.frame.starting_photo_id = None
@@ -271,8 +281,10 @@ class ConfigurationService:
                 photos,
                 displayed,
                 record_refresh,
+                verdicts=verdicts,
                 preview_id=preview_id if preview_id in eligible_ids else None,
             )
+        self.runtime.refill_after_switch(eligible)
         self.runtime.diagnostics.record("catalog.refreshed")
         return (
             f"Refreshed {len(photos)} photos; {len(eligible)} available for this frame. "
@@ -300,6 +312,7 @@ class ConfigurationService:
         albums, _photos = self.runtime.catalog_snapshot()
         chosen = selection(albums, album_id)
 
+        generation = self.runtime.account_generation
         previous = self.repository.load()
         rendered_before = (
             self.runtime.photo(
@@ -321,13 +334,13 @@ class ConfigurationService:
             if load:
                 load.stage("loading", "Getting the photo list from your library")
             photos = fetch_collection(self.runtime.provider(), candidate_frame.album_ids, load)
-            eligible = self.runtime.photo_eligibility(
-                candidate_frame,
-                photos,
-                load.progress if load else progress,
-                checkpoint=load.checkpoint if load else None,
-            ).eligible
+            eligible, verdicts = self.runtime.prepare_collection(
+                previous, photos, load, progress=progress
+            )
         except AlbumLoadCancelled:
+            raise
+        except AccessDenied:
+            self.runtime.deny_access(previous.frame.photo_scope)
             raise
         except Exception as exc:
             self.runtime.diagnostics.record("catalog.failed", exc)
@@ -340,7 +353,11 @@ class ConfigurationService:
             raise ValueError("No usable photos found. Your current album is unchanged.")
 
         def choose_album(settings: AppSettings) -> None:
-            if settings.provider != previous.provider or settings.frame != previous.frame:
+            if (
+                generation != self.runtime.account_generation
+                or settings.provider != previous.provider
+                or settings.frame != previous.frame
+            ):
                 raise ValueError("Configuration changed while loading the album; try again")
             settings.frame.albums = chosen
             settings.refresh_status.rotation = reconcile(
@@ -360,7 +377,8 @@ class ConfigurationService:
             settings.refresh_status.last_error = None
 
         with load.committing() if load else nullcontext():
-            self.runtime.commit_album(photos, displayed_before, choose_album)
+            self.runtime.commit_album(photos, displayed_before, choose_album, verdicts=verdicts)
+        self.runtime.refill_after_switch(eligible)
         self.runtime.diagnostics.record("catalog.refreshed")
         return f"Selected {candidate_frame.album_name}; found {len(photos)} images, {len(eligible)} in rotation"
 
@@ -473,6 +491,10 @@ class ConfigurationService:
             or settings.frame.preference(photo_id).hidden
         ):
             raise ValueError("That photo is unavailable or hidden from this frame")
+        if self.runtime.offline and not self.runtime.cache.intact(
+            f"{settings.frame.photo_scope}:{photo_id}"
+        ):
+            raise ValueError("This photo is unavailable offline. Reconnect and refresh photos.")
         if not self.runtime.photo_is_decodable(photo_id):
             raise ValueError("That image is not eligible or cannot be decoded by this PhotoFrame")
 
@@ -725,6 +747,9 @@ class ConfigurationService:
                 raise ValueError("Choose an album before using Next photo")
             _albums, photos = self.runtime.catalog_snapshot()
             eligible = self.runtime.photo_eligibility(settings.frame, photos).eligible
+            if self.runtime.offline:
+                available = self.runtime.offline_ids(settings.frame, eligible)
+                eligible = [photo for photo in eligible if photo.id in available]
             current_id = (
                 self.runtime.renderer.rendered_photo_id()
                 or settings.refresh_status.last_rendered_photo_id
