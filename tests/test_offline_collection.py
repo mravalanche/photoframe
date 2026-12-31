@@ -255,3 +255,103 @@ def test_delayed_thumbnail_cannot_survive_refresh(tmp_path, monkeypatch):
             release.set()
         assert response.result(5).status_code == 404
     assert not runtime.photo("a")
+
+
+def complete_manual(runtime):
+    started = runtime.renderer.snapshot().started_at
+    assert started
+    for _ in range(3):
+        runtime.renderer.update(runtime.repository.load().device, started + timedelta(seconds=30))
+
+
+def test_successful_history_bounded_private_and_replay_revalidated(tmp_path):
+    library = Library()
+    runtime, service, client = setup(tmp_path, library)
+    runtime.display = None
+    service.preview_photo("a")
+    assert not runtime.repository.load().refresh_status.history
+    ids = []
+    for i in range(52):
+        service.preview_photo("a" if i % 2 else "b")
+        service.start_render()
+        complete_manual(runtime)
+        event = runtime.repository.load().refresh_status.history[0]
+        ids.insert(0, event.id)
+    status = runtime.repository.load().refresh_status
+    assert [event.id for event in status.history] == ids[:50]
+    assert len(list((tmp_path / "display-history").glob("*.jpg"))) == 50
+    assert client.get(f"/history/{ids[-1]}/thumbnail").status_code == 404
+    assert "holiday.jpg" not in client.get("/diagnostics/download").text
+    service.hold_photo(status.display_snapshot_token, "manual", "", "Europe/London")
+    runtime.repository.update(lambda s: s.device.set_display_size(64, 64))
+    service.save_framing("a", PhotoFraming(fit_mode="fit", matte="white"))
+    runtime, service, client = application(tmp_path, library)
+    runtime.display = None
+    response = client.get("/partials/workspace?view=photos&recent=1")
+    assert response.text.count("data-display-event=") == 50
+    assert response.text.index(ids[0]) < response.text.index(ids[1])
+    assert "Europe/London" in response.text
+    replay = {"event_id": ids[0]}
+    assert (
+        client.post(
+            "/photo/replay", data=replay, headers={"Origin": "https://other.example"}
+        ).status_code
+        == 403
+    )
+    assert "Showing this photo again" in client.post("/photo/replay", data=replay).text
+    assert runtime.prepared_image.getpixel((0, 0)) == (255, 255, 255)
+    complete_manual(runtime)
+    after = runtime.repository.load().refresh_status
+    assert after.history[1:] == status.history[:49] and after.history[0].photo_id == "a"
+    assert (
+        after.rotation == status.rotation
+        and after.photo_hold
+        and after.photo_hold.active(datetime.now(UTC))
+    )
+    thumb = f"/history/{ids[0]}/thumbnail"
+    assert client.get(thumb).status_code == 200
+    runtime.cache._file(runtime._cache_key("a")).unlink()
+    assert "Unavailable offline" in client.get("/partials/workspace?view=photos&recent=1").text
+    assert "unavailable offline" in client.post("/photo/replay", data=replay).text
+    assert client.get(thumb).status_code == 200
+    service.set_hidden("a", True)
+    assert ids[0] not in client.get("/partials/workspace?view=photos&recent=1").text
+    assert client.get(thumb).status_code == 404
+    assert "no longer available" in client.post("/photo/replay", data=replay).text
+    service.set_hidden("a", False)
+    library.albums["a"].remove("a")
+    service.refresh_current_album()
+    assert client.get(thumb).status_code == 404
+    assert "no longer available" in client.post("/photo/replay", data=replay).text
+    assert runtime.repository.load().refresh_status.history == after.history
+    service.reset(can_restart=False)
+    assert not list((tmp_path / "display-history").glob("*.jpg"))
+
+
+def test_gallery_filters_unknown_and_edits_preserve_position(tmp_path):
+    library = Library()
+    library.albums["a"] = [f"photo-{index:03}" for index in range(75)]
+    runtime, _service, client = setup(tmp_path, library)
+    headers = {
+        "HX-Current-URL": "http://testserver/photos?album=a&page=2",
+        "X-Photoframe-View": "photos",
+    }
+    body = client.get("/partials/workspace", headers=headers).text
+    assert "Page 2 of 3" in body and "Unknown date" in body
+    assert body.count("data-gallery-photo=") == 36
+    assert 'data-gallery-photo="photo-074"' not in body
+    assert 'data-gallery-photo="photo-036"' in body
+    assert 'data-gallery-photo="photo-035"' not in body
+    assert 'data-gallery-photo="b"' not in body
+    for path in ("preview", "framing", "hide", "unhide"):
+        body = client.post(
+            f"/photo/{path}",
+            data={"photo_id": "photo-036", "fit_mode": "fit", "matte": "blur"},
+            headers=headers,
+        ).text
+        assert "Page 2 of 3" in body
+        assert 'value="a" selected' in body
+        assert ('data-gallery-photo="photo-036"' in body) == (path != "hide")
+    assert runtime.repository.load().frame.preference("photo-036").matte == "blur"
+    body = client.get("/partials/workspace?view=photos&album=a&page=999").text
+    assert "Page 3 of 3" in body and body.count("data-gallery-photo=") == 3

@@ -48,7 +48,6 @@ from ..updater.auth import AuthenticationError, require_same_origin
 from ..updater.maintenance import MaintenanceError
 from .assets import ui_asset_revision
 from .forms import (
-    AlbumForm,
     ConnectionForm,
     HardwareForm,
     NetworkForm,
@@ -57,6 +56,7 @@ from .forms import (
     WorkflowForm,
     parse_rotation_seconds,
 )
+from .gallery import gallery_context
 from .images import public_rendition
 from .updates import register_updates
 
@@ -152,9 +152,13 @@ def create_app(
         def configure_demo(settings):
             settings.verification.ok = True
             settings.verification.message = "Local demo library ready"
+            if (
+                not settings.frame.albums
+                or str(settings.provider.server_url) != "http://demo.local/"
+            ):
+                settings.frame.album_id = "demo-album"
+                settings.frame.album_name = "Quiet places"
             settings.provider.server_url = "http://demo.local"
-            settings.frame.album_id = "demo-album"
-            settings.frame.album_name = "Quiet places"
             settings.device.expected_refresh_seconds = int(
                 os.getenv("PHOTOFRAME_DEMO_REFRESH_SECONDS", "8")
             )
@@ -375,23 +379,13 @@ def create_app(
             "current_album_available": current_album_available,
             "photos": photos,
             "photo_layout_label": photo_layout_label,
-            "layout_rows": [
-                {
-                    "photo": photo,
-                    "framing": settings.frame.preference(photo.id),
-                    "custom": settings.frame.has_custom_framing(photo.id),
-                    "native": photo.matches(settings.frame.orientation),
-                    "unavailable": runtime.known_unsupported(photo.id),
-                }
-                for photo in photos
-            ],
+            **(
+                gallery_context(request, settings, photos, eligible, runtime.known_unsupported)
+                if requested_view(request) == "photos"
+                else {}
+            ),
             "eligible": eligible,
-            "browse_photos": [
-                photo
-                for photo in photos
-                if not settings.frame.preference(photo.id).hidden
-                and not runtime.known_unsupported(photo.id)
-            ],
+            "browse_photos": eligible[:5],
             "hidden_photos": [
                 photo for photo in photos if settings.frame.preference(photo.id).hidden
             ],
@@ -485,6 +479,8 @@ def create_app(
         }
 
     def requested_view(request: Request) -> str:
+        if request.url.path == "/photo/replay":
+            return "photos"
         candidate = request.headers.get("x-photoframe-view") or request.query_params.get("view")
         return candidate if candidate in {"frame", "photos"} else "frame"
 
@@ -752,8 +748,9 @@ def create_app(
     @app.post("/album/select", response_class=HTMLResponse)
     async def select_album(request: Request) -> HTMLResponse:
         try:
-            form = AlbumForm.parse(await request.form())
-            notice = await run_in_threadpool(configuration.select_album, form.album_id)
+            form = await request.form()
+            ids = [str(value).strip() for value in form.getlist("album_id")]
+            notice = await run_in_threadpool(configuration.select_album, ids)
             return await run_in_threadpool(workspace, request, notice=notice)
         except Exception as exc:
             return workspace(request, error=str(exc))
@@ -974,6 +971,28 @@ def create_app(
         except (ValueError, ProviderError, RuntimeError) as exc:
             return workspace(request, error=str(exc))
         return workspace(request)
+
+    @app.get("/history/{event_id}/thumbnail")
+    def history_thumbnail(event_id: str) -> Response:
+        try:
+            return Response(
+                runtime.history_thumbnail(event_id),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, no-store"},
+            )
+        except (ValueError, OSError):
+            return Response(status_code=404)
+
+    @app.post("/photo/replay", response_class=HTMLResponse)
+    async def replay_photo(request: Request) -> HTMLResponse:
+        form = await request.form()
+        try:
+            await run_in_threadpool(
+                configuration.replay, str(form.get("event_id", "")), render_operation_id(request)
+            )
+            return await run_in_threadpool(workspace, request, notice="Showing this photo again")
+        except (ValueError, RuntimeError, OSError) as exc:
+            return await run_in_threadpool(workspace, request, error=str(exc))
 
     @app.post("/photo/next", response_class=HTMLResponse)
     async def next_photo_now(request: Request) -> HTMLResponse:

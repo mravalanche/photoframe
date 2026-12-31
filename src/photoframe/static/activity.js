@@ -117,6 +117,7 @@
     const top = panel?.getBoundingClientRect().top;
     const headers = {};
     headers['X-Photoframe-View'] = document.body.dataset?.page === 'photos' ? 'photos' : 'frame';
+    if (headers['X-Photoframe-View'] === 'photos') headers['HX-Current-URL'] = window.location.href;
     const intent = currentRenderIntent();
     if (intent) headers['X-Photoframe-Render-Intent'] = intent;
     const response = await fetch('/partials/workspace', {headers, cache:'no-store', signal:AbortSignal.timeout(10000)});

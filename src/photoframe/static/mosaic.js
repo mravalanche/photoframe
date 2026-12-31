@@ -82,39 +82,44 @@
     gallery.dataset.mosaic = 'ready';
   }
 
-  let current;
+  const widths = new WeakMap();
+  const pending = new Set();
   let frame;
-  function queueLayout() {
-    cancelAnimationFrame(frame);
+  function queueLayout(gallery) {
+    pending.add(gallery);
+    if (frame) return;
     frame = requestAnimationFrame(() => {
-      if (current?.isConnected) layout(current);
+      for (const group of pending) if (group.isConnected) layout(group);
+      pending.clear();
+      frame = null;
     });
   }
-  let lastWidth;
-  const observer = new ResizeObserver(([entry]) => {
-    // Our own height adjustments must not trigger another full album layout.
-    if (entry.contentRect.width === lastWidth) return;
-    lastWidth = entry.contentRect.width;
-    queueLayout();
+  const observer = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      if (widths.get(entry.target) === entry.contentRect.width) continue;
+      widths.set(entry.target, entry.contentRect.width);
+      queueLayout(entry.target);
+    }
   });
+  let current;
   function setup() {
-    const gallery = document.querySelector('#photo-gallery .pf-mosaic');
-    if (gallery === current) return;
+    const container = document.getElementById('photo-gallery');
+    if (current === container) return;
     observer.disconnect();
-    current = gallery;
-    if (!gallery) return;
-    // Reserve space from metadata before lazy images arrive. Correct only
-    // mismatches (including EXIF rotation), batching simultaneous decodes.
-    gallery.addEventListener('load', event => {
-      const image = event.target;
-      if (image instanceof HTMLImageElement) {
-        const expected = Number(image.getAttribute('width')) / Number(image.getAttribute('height'));
-        if (!expected || Math.abs(ratio(image) - expected) > 0.01) queueLayout();
-      }
-    }, true);
-    lastWidth = gallery.clientWidth;
-    layout(gallery);
-    observer.observe(gallery);
+    current = container;
+    if (!container) return;
+    for (const gallery of container.querySelectorAll('.pf-mosaic')) {
+      gallery.addEventListener('load', event => {
+        const image = event.target;
+        if (image instanceof HTMLImageElement) {
+          const expected = Number(image.getAttribute('width')) / Number(image.getAttribute('height'));
+          if (!expected || Math.abs(ratio(image) - expected) > 0.01) queueLayout(gallery);
+        }
+      }, true);
+      widths.set(gallery, gallery.clientWidth);
+      layout(gallery);
+      observer.observe(gallery);
+    }
   }
   document.addEventListener('DOMContentLoaded', setup);
   document.addEventListener('htmx:afterSwap', setup);

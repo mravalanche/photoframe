@@ -57,6 +57,7 @@ from ..updater.maintenance import MaintenanceError, MaintenanceGate
 from .album_load import AlbumLoad, AlbumLoadCancelled
 from .catalog import CatalogStore
 from .collection import fetch_collection
+from .history import HistoryImages
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,7 @@ class Runtime:
         self._buttons_lock = Lock()
         self.cache = PhotoCache(settings.data_dir, self.repository.load().refresh.cache_max_bytes)
         self.catalog = CatalogStore(settings.data_dir)
+        self.history_images = HistoryImages(settings.data_dir)
         self._verdicts: dict[str, bool] = {}
         self.offline = False
         self.catalog_error: str | None = None
@@ -254,6 +256,8 @@ class Runtime:
         except OSError:
             token = None
         finally:
+            with suppress(OSError):
+                self.history_images.save(event, preview)
             preview.close()
 
         details = prepared.photo.metadata if token else None
@@ -270,7 +274,28 @@ class Runtime:
             if scheduled:
                 scheduled(saved)
 
-        self.repository.update(save_snapshot)
+        saved = self.repository.update(save_snapshot)
+        with suppress(OSError):
+            self.history_images.prune(saved.refresh_status.history)
+
+    def history_event(self, event_id: str) -> DisplayEvent:
+        with self._runtime_lock:
+            settings = self.repository.load()
+            event = next((e for e in settings.refresh_status.history if e.id == event_id), None)
+            if (
+                not event
+                or not settings.verification.ok
+                or not self.photo(event.photo_id)
+                or settings.frame.preference(event.photo_id).hidden
+                or self.known_unsupported(event.photo_id)
+            ):
+                raise ValueError("This display is no longer available.")
+            return event
+
+    def history_thumbnail(self, event_id: str) -> bytes:
+        with self._runtime_lock:
+            event = self.history_event(event_id)
+            return self.history_images.path(event).read_bytes()
 
     def has_display(self) -> bool:
         with self._runtime_lock:
@@ -635,6 +660,7 @@ class Runtime:
         with suppress(FileNotFoundError):
             self.display_snapshot_path.unlink()
         self.catalog.prune()
+        self.history_images.prune()
         self.cache.clear()
 
     def replace_photos(self, photos: list[Photo]) -> None:
@@ -907,6 +933,7 @@ class Runtime:
                 ("saved credential", self.secrets.clear),
                 ("downloaded photo cache", self.cache.clear),
                 ("local catalogue", self.catalog.prune),
+                ("display history", self.history_images.prune),
             ):
                 try:
                     clear()

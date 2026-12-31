@@ -600,7 +600,7 @@
     document.addEventListener('htmx:configRequest', event => {
       const path = event.detail.path?.split('?', 1)[0];
       let intent = currentRenderIntent();
-      if (event.detail.verb === 'post' && ['/render/start', '/photo/next'].includes(path)) {
+      if (event.detail.verb === 'post' && ['/render/start', '/photo/next', '/photo/replay'].includes(path)) {
         intent = newRenderIntent();
       }
       if (intent) event.detail.headers['X-Photoframe-Render-Intent'] = intent;

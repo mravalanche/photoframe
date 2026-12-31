@@ -551,7 +551,7 @@ class ConfigurationService:
 
             self.repository.update(save)
             self.runtime.reconcile_shuffle()
-        return "Default layout applied to all photos in this album; custom layouts reset"
+        return "Default layout applied to all selected albums; custom layouts reset"
 
     def set_hidden(self, photo_id: str, hidden: bool) -> str:
         with self.runtime.photo_edit():
@@ -655,6 +655,19 @@ class ConfigurationService:
         except ImageProcessingError:
             self.runtime.set_preview(None)
             raise
+
+    def replay(self, event_id: str, operation_id: str | None = None) -> None:
+        with self.runtime.photo_edit():
+            event = self.runtime.history_event(event_id)
+            self.require_browsable(event.photo_id)
+            self.runtime.set_preview(None)
+            self.runtime.render_service.start(
+                event.photo_id,
+                operation_id=operation_id,
+                on_complete=self._manual_render_completed,
+                on_failure=self._manual_render_failed,
+                simulate=not self.runtime.has_display(),
+            )
 
     def hold_photo(self, revision: str, duration: str, local_time: str, timezone: str) -> None:
         def save(settings: AppSettings) -> None:

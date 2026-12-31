@@ -17,7 +17,20 @@
       <span id="album-refresh-progress" class="htmx-indicator hidden text-sm [&.htmx-request]:inline" role="status">Refreshing photos…</span>
     </form>
   </div>
-  {% if browse_photos %}
+  {% if settings.frame.albums|length > 1 or album_filter %}
+  <form method="get" action="/photos" class="flex flex-wrap items-end gap-2" data-gallery-filter>
+    <div class="min-w-0 flex-1">{{ forms.select_field('gallery-album','album','Filter by album',album_options,album_filter) }}</div>
+    {{ actions.button('Filter','secondary',type='submit') }}
+  </form>
+  {% endif %}
+  {% if pages > 1 %}
+  <nav aria-label="Gallery pages" class="flex flex-wrap items-center gap-3">
+    {% if previous_page %}{{ actions.link('Previous',previous_page,'secondary','sm') }}{% endif %}
+    <span class="pf-metadata">Page {{ page }} of {{ pages }} · {{ filtered_total }} records</span>
+    {% if next_page %}{{ actions.link('Next page',next_page,'secondary','sm') }}{% endif %}
+  </nav>
+  {% endif %}
+  {% if groups %}
   <div id="photo-gallery" class="space-y-2">
     <div class="flex items-center gap-3 pf-metadata" role="group" aria-label="Framing key">
       {% for mode, label in [('fill', 'Fill'), ('fit', 'Whole')] %}
@@ -25,8 +38,11 @@
       {% endfor %}
     </div>
     {# HTMX restores inline styles on shared IDs during settle. Keep the measured height off that wrapper. #}
+    {% for month, group in groups.items() %}
+    <h2 class="pf-subheading pt-3">{{ month }}</h2>
     <div class="pf-mosaic" role="group" aria-label="Photos available to preview">
-      {% for photo in browse_photos %}
+      {% set month_index = loop.index %}
+      {% for photo in group %}
       {% set framing = settings.frame.preference(photo.id) %}
       {% set framing_source = 'Custom framing' if settings.frame.has_custom_framing(photo.id) else 'Default framing' %}
       {% set on_frame = displayed_photo and displayed_photo.id == photo.id %}
@@ -34,7 +50,7 @@
       <form method="post" action="/photo/preview" hx-post="/photo/preview" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML" hx-disabled-elt="find button" class="thumbnail min-w-0 {{ 'selected' if selected_photo and selected_photo.id == photo.id }}" data-gallery-photo="{{ photo.id }}">
         <input type="hidden" name="photo_id" value="{{ photo.id }}">
         <button type="submit" class="relative block h-full w-full cursor-pointer overflow-hidden bg-base-300 p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" data-fit="{{ framing.fit_mode }}" aria-label="Preview {{ photo.filename }} · {{ photo_details }}{{ ' · On frame now' if on_frame }}" aria-haspopup="dialog"{% if selected_photo and render_state.phase == RenderPhase.IDLE %} aria-controls="photo-editor-dialog"{% endif %} title="{{ photo.filename }} · {{ photo_details }}">
-          <img id="gallery-thumbnail-{{ loop.index }}" class="absolute inset-0 h-full w-full object-contain"{% if photo.width and photo.height and photo.width > 0 and photo.height > 0 %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} src="/thumbnail/{{ photo.id }}{% if thumbnail_revision %}?refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt="">
+          <img id="gallery-thumbnail-{{ month_index }}-{{ loop.index }}" class="absolute inset-0 h-full w-full object-contain"{% if photo.width and photo.height and photo.width > 0 and photo.height > 0 %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} src="/thumbnail/{{ photo.id }}{% if thumbnail_revision %}?refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt="">
           {% if on_frame %}<span class="pointer-events-none absolute left-1.5 right-1.5 top-1.5 text-left [&>.badge]:min-h-5 [&>.badge]:whitespace-nowrap [&>.badge]:py-0.5" data-on-frame>{{ feedback.badge('On frame', 'info', 'sm') }}</span>{% endif %}
           <span class="pf-fit-icon" title="{{ photo_details }}" data-gallery-fit="{{ framing.fit_mode }}" aria-hidden="true">{{ fit_icon(framing.fit_mode) }}<span class="sr-only">{{ 'Whole' if framing.fit_mode == 'fit' else 'Fill' }}</span></span>
           <span class="thumbnail-loading htmx-indicator pointer-events-none absolute inset-x-2 bottom-2 rounded-field bg-base-100 px-2 py-1 text-center pf-metadata" role="status">Opening…</span>
@@ -42,17 +58,22 @@
       </form>
       {% endfor %}
     </div>
+    {% endfor %}
   </div>
   <p class="interaction-note text-sm text-base-content/65">Preview a photo, then choose <strong>Show now</strong> to put it on the frame.</p>
   {% else %}
+    {% if not filtered_total and album_filter %}
+    {% call surfaces.empty_state('No photos in this album', 'Choose another album or clear the filter.') %}{{ actions.link('All albums', '/photos', 'secondary') }}{% endcall %}
+    {% else %}
     {% call surfaces.empty_state('No photos to preview', 'Restore a hidden photo or choose another album.', '▧') %}{{ actions.link('Frame settings', '/#frame-settings', 'secondary') }}{% endcall %}
+    {% endif %}
   {% endif %}
 
   {% if layout_rows %}
     {% call surfaces.disclosure('Photo layouts', layout_rows|length ~ (' photo' if layout_rows|length == 1 else ' photos'), 'photo-layouts', open=photo_layouts_open|default(false), extra_classes='photo-layouts setting-card', attrs={'data-photo-layouts': ''}) %}
       {% call surfaces.disclosure('Set all layouts', id='all-photo-layouts', extra_classes='mb-3') %}
       <form class="grid gap-3 rounded-box bg-base-200 p-3 sm:grid-cols-2" method="post" action="/photo/layouts/all" hx-post="/photo/layouts/all" hx-target="#photo-workspace" hx-select="#photo-workspace" hx-select-oob="#workspace-notices" hx-swap="outerHTML">
-        <div class="sm:col-span-2"><p class="text-sm text-base-content/70">Sets the frame default and resets custom layouts in this album. Hidden photos stay hidden; originals are unchanged.</p></div>
+        <div class="sm:col-span-2"><p class="text-sm text-base-content/70">Sets the frame default and resets custom layouts across all selected albums, including other pages and filtered-out photos. Hidden photos stay hidden; originals are unchanged.</p></div>
         {{ forms.select_field('all-photo-fit', 'fit_mode', 'Fit', [('fill', 'Fill frame'), ('fit', 'Show whole photo')], settings.frame.default_framing.fit_mode) }}
         {{ forms.select_field('all-photo-matte', 'matte', 'Background', [('blur', 'Soft photo'), ('colour', 'Colour wash'), ('white', 'White'), ('black', 'Black')], settings.frame.default_framing.matte) }}
         <div class="sm:col-span-2">{{ actions.button('Apply to all photos', 'secondary', type='submit', disabled=render_state.active) }}</div>
