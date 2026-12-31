@@ -14,6 +14,7 @@ dependencies = [
   "pydantic>=2.10",
   "pillow>=11.0",
   "python-multipart>=0.0.20",
+  "starlette>=0.46.0",
   "tomli-w>=1.2",
   "tzdata>=2025.2",
   "uvicorn[standard]>=0.34",

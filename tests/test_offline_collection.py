@@ -434,3 +434,22 @@ def test_schedule_admission_excludes_changes_to_cursor(tmp_path):
         runtime._lifecycle_inflight = False
     assert runtime.repository.load() == before
     assert not runtime.renderer.snapshot().active
+
+
+def test_web_edit_waits_for_short_startup_tick_but_button_does_not(tmp_path, monkeypatch):
+    runtime, service, _ = setup(tmp_path, Library())
+    runtime._lifecycle_inflight = True
+    runtime._refresh_idle.clear()
+
+    def finish_tick(timeout):
+        assert 0 < timeout < 1
+        runtime._lifecycle_inflight = False
+        runtime._refresh_idle.set()
+        return True
+
+    monkeypatch.setattr(runtime._refresh_idle, "wait", finish_tick)
+    with pytest.raises(ValueError, match="busy"):
+        service.start_next_photo("press", cancelled=lambda: False)
+    with runtime.interactive_operation():
+        service.start_from_photo("a")
+    assert runtime.repository.load().frame.starting_photo_id == "a"

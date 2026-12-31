@@ -54,15 +54,6 @@ class ConnectionForm:
 
 
 @dataclass(frozen=True)
-class AlbumForm:
-    album_id: str
-
-    @classmethod
-    def parse(cls, form: Mapping[str, object]) -> AlbumForm:
-        return cls(_text(form, "album_id"))
-
-
-@dataclass(frozen=True)
 class PhotoForm:
     photo_id: str
 

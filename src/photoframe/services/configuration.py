@@ -770,7 +770,7 @@ class ConfigurationService:
             state = self.runtime.renderer.snapshot()
             if state.active or self.runtime.renderer.hardware_busy:
                 raise ValueError("Wait for the current frame update before choosing Next photo")
-            with self.runtime.photo_edit():
+            with self.runtime.photo_edit(wait_for_tick=cancelled is None):
                 settings = self.repository.load()
                 if not settings.frame.album_id:
                     raise ValueError("Choose an album before using Next photo")

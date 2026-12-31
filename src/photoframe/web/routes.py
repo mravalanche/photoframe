@@ -17,6 +17,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.requests import ClientDisconnect
 
 from .. import __version__
 from ..image_processing import ImageProcessingError
@@ -212,6 +213,7 @@ def create_app(
                 "/api/album/select",
                 "/api/album/cancel",
                 "/api/album/refresh",
+                "/schedule/preview",
                 "/album/refresh",
                 "/hardware",
             }:
@@ -1023,6 +1025,9 @@ def create_app(
             current = datetime.now(UTC)
             occurrence = next_occurrence(frame, settings.device.timezone, current)
             return HTMLResponse(rotation_label(settings, occurrence.due_at, current))
+        except ClientDisconnect:
+            # Navigating away or changing inputs can cancel an in-flight preview.
+            return HTMLResponse(status_code=204)
         except (TypeError, ValueError):
             return HTMLResponse("Check the schedule values.", status_code=422)
 

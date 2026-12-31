@@ -797,8 +797,12 @@ class Runtime:
                 self._interactive_inflight -= 1
 
     @contextmanager
-    def photo_edit(self) -> Iterator[None]:
+    def photo_edit(self, *, wait_for_tick: bool = True) -> Iterator[None]:
         """Serialize preference edits against refresh, render, and album changes."""
+        # A web request already excludes new worker ticks. Let a short one
+        # finish (especially at startup), but never queue a physical press.
+        if wait_for_tick:
+            self._refresh_idle.wait(timeout=0.25)
         with self._claim_lock:
             if (
                 self._album_change_inflight
