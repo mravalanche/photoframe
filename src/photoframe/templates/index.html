@@ -180,47 +180,10 @@
       }
       if (confirmation) confirmation.setAttribute('aria-busy', String(busy));
       if (confirmButton) {
-        confirmButton.disabled = busy;
-        confirmButton.textContent = busy ? 'Switching album…'
-          : pendingAlbumSelection ? `Use ${pendingAlbumSelection.name}` : 'Use album';
+        confirmButton.disabled = busy || confirmation.dataset.valid !== 'true';
+        confirmButton.textContent = busy ? 'Switching album…' : confirmButton.dataset.label || 'Use album';
       }
       if (cancelButton) cancelButton.disabled = busy;
-    }
-    function renderAlbumSelection(picker) {
-      if (!picker) return;
-      const currentId = picker.dataset.currentAlbumId || '';
-      const choices = Array.from(picker.querySelectorAll('[data-album-choice]'));
-      const pendingChoice = pendingAlbumSelection
-        ? choices.find(choice => choice.dataset.albumId === pendingAlbumSelection.id)
-        : null;
-      if (pendingAlbumSelection && !pendingChoice) {
-        const missingName = pendingAlbumSelection.name;
-        pendingAlbumSelection = null;
-        announceAlbum(`${missingName} is no longer available. Selection cancelled.`);
-      }
-      choices.forEach(choice => {
-        const input = choice.querySelector('input[type="radio"]');
-        const state = choice.querySelector('[data-album-state]');
-        const isCurrent = choice.dataset.albumId === currentId;
-        const isPending = pendingAlbumSelection?.id === choice.dataset.albumId;
-        choice.classList.toggle('chosen', isCurrent);
-        choice.classList.toggle('pending', isPending);
-        choice.classList.toggle('border-primary', isCurrent || isPending);
-        choice.classList.toggle('border-base-300', !isCurrent && !isPending);
-        if (input) input.checked = isPending || (!pendingAlbumSelection && isCurrent);
-        if (state) state.textContent = isPending ? 'Pending' : isCurrent ? 'Current' : 'Choose';
-      });
-      const confirmation = document.querySelector('[data-album-confirmation]');
-      if (!confirmation) return;
-      confirmation.hidden = !pendingAlbumSelection;
-      const hiddenInput = confirmation.querySelector('input[name="album_id"]');
-      const confirmButton = confirmation.querySelector('[data-album-confirm-button]');
-      if (hiddenInput) hiddenInput.value = pendingAlbumSelection?.id || '';
-      if (confirmButton) confirmButton.textContent = pendingAlbumSelection
-        ? `Use ${pendingAlbumSelection.name}` : 'Use album';
-      if (pendingAlbumSelection) announceAlbum(
-        `Choose Use album to switch to ${pendingAlbumSelection.name}.`,
-      );
     }
     function setupAlbumSelection() {
       const picker = document.querySelector('[data-album-picker]');
@@ -228,38 +191,85 @@
         pendingAlbumSelection = null;
         return;
       }
-      const currentId = picker.dataset.currentAlbumId || '';
-      if (pendingAlbumSelection?.id === currentId) pendingAlbumSelection = null;
-      if (!picker.dataset.albumPickerReady) {
-        picker.dataset.albumPickerReady = 'true';
-        picker.addEventListener('change', event => {
-          const choice = event.target.closest?.('[data-album-choice]');
-          if (!choice) return;
-          pendingAlbumSelection = choice.dataset.albumId === currentId ? null : {
-            id: choice.dataset.albumId,
-            name: choice.dataset.albumName,
-          };
-          renderAlbumSelection(picker);
-          if (!pendingAlbumSelection) announceAlbum(`${choice.dataset.albumName} is already selected.`);
-        });
+      if (picker.dataset.albumPickerReady) return;
+      picker.dataset.albumPickerReady = 'true';
+      const search = document.getElementById('album-search');
+      const choices = new Map(Array.from(picker.querySelectorAll('[data-album-choice]'),
+        choice => [choice.dataset.albumId, choice]));
+      const current = new Set(JSON.parse(picker.dataset.currentAlbumIds));
+      const confirmation = document.querySelector('[data-album-confirmation]');
+      const fields = confirmation.querySelector('[data-album-fields]');
+      const confirmButton = confirmation.querySelector('[data-album-confirm-button]');
+      const count = document.querySelector('[data-album-count]');
+      const initialCount = count.textContent;
+
+      // Keep a draft across workspace swaps, but never apply it to a different account
+      // or silently drop an album that disappeared during a refresh.
+      const origin = picker.dataset.albumScope + picker.dataset.currentAlbumIds;
+      if (pendingAlbumSelection?.origin !== origin) pendingAlbumSelection = null;
+      if (pendingAlbumSelection && pendingAlbumSelection.ids.some(id => !choices.has(id))) {
+        pendingAlbumSelection = null;
+        announceAlbum('An album is no longer available. Please review your selection again.');
       }
-      const cancel = document.querySelector('[data-album-cancel]');
-      if (cancel && !cancel.dataset.albumCancelReady) {
-        cancel.dataset.albumCancelReady = 'true';
-        cancel.addEventListener('click', () => {
-          const name = pendingAlbumSelection?.name;
-          const cancelledId = pendingAlbumSelection?.id;
-          pendingAlbumSelection = null;
-          renderAlbumSelection(picker);
-          const focusId = currentId || cancelledId;
-          const focusTarget = focusId
-            ? picker.querySelector(`[data-album-id="${CSS.escape(focusId)}"] input`)
-            : picker.querySelector('input');
-          focusTarget?.focus({ preventScroll: true });
-          announceAlbum(name ? `${name} selection cancelled.` : 'Selection cancelled.');
+      let selected = new Set(pendingAlbumSelection?.ids || current);
+      function filter() {
+        const query = search.value.trim().toLocaleLowerCase();
+        let matches = 0;
+        choices.forEach(choice => {
+          choice.hidden = !choice.dataset.albumName.toLocaleLowerCase().includes(query);
+          if (!choice.hidden) matches++;
         });
+        picker.querySelector('[data-album-no-results]').hidden = matches > 0;
       }
-      renderAlbumSelection(picker);
+      function review() {
+        const ids = [...selected];
+        const changed = ids.length !== current.size || ids.some(id => !current.has(id));
+        pendingAlbumSelection = changed ? {origin, ids} : null;
+        choices.forEach((choice, id) => {
+          const checked = selected.has(id);
+          choice.querySelector('input').checked = checked;
+          choice.classList.toggle('border-primary', checked);
+          choice.classList.toggle('border-base-300', !checked);
+          choice.querySelector('[data-album-state]').textContent = current.has(id)
+            ? (checked ? 'Current' : 'Remove') : (checked ? 'Add' : '');
+        });
+        count.textContent = changed ? `${ids.length} selected` : initialCount;
+        confirmation.hidden = !changed;
+        const unavailable = ids.some(id => choices.get(id).hasAttribute('data-unavailable'));
+        confirmation.dataset.valid = String(changed && ids.length > 0 && !unavailable);
+        confirmation.querySelector('[data-album-review]').textContent = !ids.length
+          ? 'Choose at least one album.' : unavailable
+          ? 'Untick unavailable albums before confirming.'
+          : ids.map(id => choices.get(id).dataset.albumName).join(' · ');
+        fields.replaceChildren(...ids.map(id => {
+          const field = document.createElement('input');
+          field.type = 'hidden';
+          field.name = 'album_id';
+          field.value = id;
+          return field;
+        }));
+        confirmButton.dataset.label = ids.length > 1 ? `Use ${ids.length} albums` : 'Use album';
+        setAlbumBusy(false);
+      }
+      search.addEventListener('input', filter);
+      picker.addEventListener('change', event => {
+        const input = event.target;
+        if (input.checked) selected.add(input.value);
+        else selected.delete(input.value);
+        review();
+      });
+      confirmation.querySelector('[data-album-cancel]').addEventListener('click', () => {
+        selected = new Set(current);
+        search.value = '';
+        filter();
+        review();
+        const focusTarget = picker.querySelector('input:checked') || search;
+        focusTarget?.focus({ preventScroll: true });
+        focusTarget?.scrollIntoView({block: 'center'});
+        announceAlbum('Selection cancelled.');
+      });
+      review();
+      filter();
     }
     function previewFeedback(state, message, loading = false, error = false) {
       const feedback = state.editor.querySelector('[data-preview-feedback]');
@@ -384,6 +394,11 @@
     }
     function updateScheduleControls(form) {
       if (!form) return;
+      const shuffle = form.querySelector('[data-shuffle-options]');
+      if (shuffle) {
+        shuffle.hidden = form.elements.photo_order.value !== 'shuffle';
+        shuffle.disabled = shuffle.hidden;
+      }
       const mode = form.elements.schedule_mode?.value || 'interval';
       form.querySelectorAll('[data-schedule-fields]').forEach(field => {
         field.hidden = field.dataset.scheduleFields !== mode;

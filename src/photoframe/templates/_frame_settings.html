@@ -1,20 +1,64 @@
 {% import "components/actions.html" as actions %}
 {% import "components/forms.html" as forms %}
+{% import "components/feedback.html" as feedback %}
 {% import "components/surfaces.html" as surfaces %}
 <section id="frame-settings" class="settings-section space-y-4" aria-labelledby="frame-settings-title">
   <div class="section-heading"><p class="pf-eyebrow text-primary">Settings</p><h2 id="frame-settings-title" class="pf-section-title">Frame settings</h2></div>
   <div class="settings-grid grid gap-3 lg:grid-cols-2" data-settings-accordion>
+    {% set selected_ids = settings.frame.album_ids %}
+    {% set missing = settings.frame.albums|rejectattr('id', 'in', albums|map(attribute='id')|list)|list %}
     {% set album_summary = settings.frame.album_name or 'Not selected' %}
-    {% if settings.frame.album_id and not current_album_available %}{% set album_summary = album_summary ~ ' · Unavailable' %}{% endif %}
-    {% call surfaces.disclosure('Album', album_summary, 'album-settings', 'frame-settings', settings.verification.ok and not settings.frame.album_id, 'setting-card lg:col-span-2', {'data-settings-panel': 'album', 'data-default-open': 'true' if settings.verification.ok and not settings.frame.album_id else 'false'}) %}
-      <div class="space-y-4">
-        <form method="post" action="/albums/refresh" hx-post="/albums/refresh" hx-target="#workspace" hx-swap="outerHTML">{{ actions.button('Refresh albums', 'secondary', type='submit', disabled=not settings.verification.ok) }}</form>
-        {% if settings.frame.album_id and not current_album_available %}<p class="album-unavailable alert alert-warning text-sm" role="status">Current album “{{ settings.frame.album_name or 'Unknown album' }}” is unavailable. It will remain selected until you confirm another album.</p>{% endif %}
-        <p class="album-announcement text-sm text-base-content/70" data-album-announcement role="status" aria-live="polite" aria-atomic="true"></p>
-        {% if albums %}<fieldset class="album-list grid min-w-0 w-full max-w-full gap-2" data-album-picker data-current-album-id="{{ settings.frame.album_id or '' }}"><legend class="sr-only">Choose an album to review</legend>
-          {% for album in albums %}<label class="album-choice {{ 'chosen border-primary' if album.id == settings.frame.album_id else 'border-base-300' }} flex min-w-0 max-w-full cursor-pointer items-center gap-3 rounded-box border bg-base-100 p-3 hover:border-primary" data-album-choice data-album-id="{{ album.id }}" data-album-name="{{ album.name }}"><input class="radio radio-primary radio-sm shrink-0" type="radio" name="pending_album" value="{{ album.id }}" {{ 'checked' if album.id == settings.frame.album_id }}><span class="album-choice-content flex min-w-0 flex-1 items-center gap-3">{% if album.thumbnail_asset_id %}<img class="album-thumbnail h-12 w-12 shrink-0 rounded-field object-cover" src="/thumbnail/{{ album.thumbnail_asset_id }}{% if thumbnail_revision %}?refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt="">{% else %}<span class="album-thumbnail album-placeholder grid h-12 w-12 shrink-0 place-items-center rounded-field bg-base-200 text-sm" aria-hidden="true">PF</span>{% endif %}<span class="album-copy min-w-0 truncate font-medium">{{ album.name }}<small class="block text-xs font-normal text-base-content/60">{{ album.asset_count }} assets</small></span></span><b class="shrink-0 text-xs text-primary" data-album-state>{{ 'Current' if album.id == settings.frame.album_id else 'Choose' }}</b></label>{% endfor %}
-        </fieldset>
-        <div class="album-confirmation" data-album-confirmation hidden><div class="album-confirmation-actions flex flex-wrap items-center gap-2"><form method="post" action="/album/select" data-album-confirm-form><input type="hidden" name="album_id" value="">{{ actions.button('Use album', type='submit', attrs={'data-album-confirm-button': ''}) }}</form>{{ actions.button('Cancel', 'quiet', attrs={'data-album-cancel': ''}) }}</div></div>{% endif %}
+    {% if selected_ids and not current_album_available %}{% set album_summary = album_summary ~ ' · Unavailable' %}{% endif %}
+    {% call surfaces.disclosure('Albums', album_summary, 'album-settings', 'frame-settings', settings.verification.ok and not selected_ids, 'setting-card wrap-anywhere lg:col-span-2', {'data-settings-panel': 'album', 'data-default-open': 'true' if settings.verification.ok and not selected_ids else 'false'}) %}
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-end gap-3">
+          {% if albums %}<div class="min-w-40 flex-1">{{ forms.input_field('album-search', 'album_search', 'Search albums', type='search', autocomplete='off', attrs={'aria-controls': 'album-choices'}) }}</div>{% endif %}
+          <form method="post" action="/albums/refresh" hx-post="/albums/refresh" hx-target="#workspace" hx-swap="outerHTML">{{ actions.button('Refresh albums', 'secondary', type='submit', disabled=not settings.verification.ok) }}</form>
+        </div>
+        {% if missing %}
+          {{ feedback.alert('An album is unavailable. It will remain selected until you confirm another album. Refresh the list or untick any unavailable albums to continue.', 'warning') }}
+        {% elif settings.verification.ok and not albums %}
+          <p class="pf-help pf-supporting">No albums found. Check which albums your photo source can access, then refresh the list.</p>
+        {% endif %}
+        <p class="album-announcement pf-help pf-supporting empty:hidden" data-album-announcement role="status" aria-live="polite" aria-atomic="true"></p>
+        {% if albums %}
+          {% set choices = missing + albums %}
+          <fieldset class="album-list min-w-0 w-full max-w-full" data-album-picker data-current-album-id="{{ settings.frame.album_id or '' }}" data-current-album-ids="{{ selected_ids|tojson|forceescape }}" data-album-scope="{{ settings.frame.photo_scope }}">
+            {% if choices|length == 1 %}<legend class="sr-only">Choose an album to review</legend>{% else %}<legend class="sr-only">Select one or more albums</legend>{% endif %}
+            <div id="album-choices" class="grid max-h-96 gap-2 overflow-y-auto md:grid-cols-2">
+              {% for album in choices %}
+                {% set current = album.id in selected_ids %}
+                {% set unavailable = loop.index0 < missing|length %}
+                <label class="album-choice {{ 'chosen border-primary' if current else 'border-base-300' }} flex min-w-0 cursor-pointer items-center gap-3 rounded-box border bg-base-100 p-3 hover:border-primary" data-album-choice data-album-id="{{ album.id }}" data-album-name="{{ album.name or album.id }}"{% if unavailable %} data-unavailable{% endif %}>
+                  {% if choices|length == 1 %}<input class="radio radio-primary radio-sm shrink-0" type="radio" name="pending_album" value="{{ album.id }}" {{ 'checked' if current }}>
+                  {% else %}<input class="checkbox checkbox-primary checkbox-sm shrink-0" type="checkbox" name="pending_album" value="{{ album.id }}" {{ 'checked' if current }}>{% endif %}
+                  <span class="album-thumbnail grid size-12 shrink-0 place-items-center rounded-field bg-base-200 text-center pf-metadata" aria-hidden="true">
+                    {% if not unavailable and album.thumbnail_asset_id %}<img class="size-12 rounded-field object-cover" src="/thumbnail/{{ album.thumbnail_asset_id }}?cover={{ album.id|urlencode }}{% if thumbnail_revision %}&amp;refresh={{ thumbnail_revision }}{% endif %}" loading="lazy" alt="">{% else %}PF{% endif %}
+                  </span>
+                  <span class="min-w-0 flex-1">
+                    <span class="album-copy pf-label line-clamp-2 wrap-anywhere" title="{{ album.name or album.id }}">{{ album.name or album.id }}</span>
+                    <span class="flex flex-wrap gap-x-2 pf-metadata pf-supporting">
+                      <span>{% if unavailable %}Unavailable{% else %}{{ album.asset_count }} assets{% endif %}</span>
+                      <b class="text-primary" data-album-state>{{ 'Current' if current else '' }}</b>
+                    </span>
+                  </span>
+                </label>
+              {% endfor %}
+            </div>
+            <p class="pf-help pf-supporting" data-album-no-results role="status" hidden>No matching albums. Try a different name or clear the search.</p>
+          </fieldset>
+          <p class="pf-label scroll-my-40" tabindex="-1" data-album-count role="status" aria-atomic="true">{{ selected_ids|length }} selected{% if selected_ids %} · {{ eligible|length }} unique photo{{ '' if eligible|length == 1 else 's' }} in rotation{% endif %}</p>
+          <div class="album-confirmation space-y-3" data-album-confirmation hidden>
+            <p class="pf-help pf-supporting max-h-24 overflow-y-auto wrap-anywhere" data-album-review></p>
+            <div class="album-confirmation-actions flex flex-wrap items-center gap-2">
+              <form method="post" action="/album/select" data-album-confirm-form>
+                <div data-album-fields></div>
+                {{ actions.button('Use album', type='submit', attrs={'data-album-confirm-button': ''}) }}
+              </form>
+              {{ actions.button('Cancel', 'quiet', attrs={'data-album-cancel': ''}) }}
+            </div>
+          </div>
+        {% endif %}
       </div>
     {% endcall %}
     {% call surfaces.disclosure('Default photo layout', photo_layout_label(settings.frame.default_framing), 'default-layout-settings', 'frame-settings', false, 'setting-card', {'data-settings-panel': 'default-layout', 'data-default-open': 'false'}) %}
@@ -35,6 +79,13 @@
         <div data-schedule-fields="weekly" class="fieldset w-full"><label class="fieldset-legend pf-label" for="weekly-time">Weekly time</label><input class="input w-full" id="weekly-time" name="weekly_time" type="time" value="{{ settings.frame.weekly_time }}"></div>
         <div class="schedule-preview rounded-box bg-base-200 p-3 text-sm sm:col-span-2" role="status"><strong>Next update if saved:</strong> <span data-schedule-preview>{{ next_change }}</span><small class="mt-1 block text-base-content/65">{{ settings.device.timezone }} time. Saving keeps the current photo and any active pause.</small></div>
         <div class="sm:col-span-2">{{ forms.select_field('frame-photo-order', 'photo_order', 'Photo order', [('album', 'In album order'), ('shuffle', 'Shuffle')], settings.frame.photo_order.value) }}</div>
+        {% if selected_ids|length > 1 %}
+          <fieldset class="grid min-w-0 gap-2 sm:col-span-2 sm:grid-cols-2" data-shuffle-options{% if settings.frame.photo_order.value != 'shuffle' %} hidden disabled{% endif %}>
+            <legend class="pf-label mb-2">How to shuffle</legend>
+            {{ forms.radio_card('shuffle-photo', 'shuffle_mode', 'photo', 'Equal per photo', 'Show each unique photo once before reshuffling.', settings.frame.shuffle_mode == 'photo') }}
+            {{ forms.radio_card('shuffle-album', 'shuffle_mode', 'album', 'Equal per album', 'Give each album with eligible photos one turn per round, so smaller albums repeat sooner.', settings.frame.shuffle_mode == 'album') }}
+          </fieldset>
+        {% endif %}
         <div class="form-actions sm:col-span-2">{{ actions.button('Save settings', type='submit', disabled=not settings.frame.album_id) }}</div>
       </form>
     {% endcall %}

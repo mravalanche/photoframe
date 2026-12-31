@@ -94,10 +94,12 @@
       if (completionKey !== key) { completionKey = key; completedAt = job.finished_at ? Date.parse(job.finished_at) : Date.now(); }
       if (Date.now() - completedAt > 8000) { showContext(); return; }
     }
+    const multi = job.album_ids?.length > 1;
     const headings = kind === 'album' ? {
-      loading: 'Loading album', checking: 'Preparing photos', saving: 'Saving album',
+      loading: multi ? 'Loading albums' : 'Loading album', checking: 'Preparing photos',
+      saving: multi ? 'Saving albums' : 'Saving album',
       waiting: 'Waiting to load album', cancelling: 'Cancelling album loading',
-      complete: 'Album ready', failed: 'Album change failed', cancelled: 'Album loading cancelled',
+      complete: multi ? 'Albums ready' : 'Album ready', failed: 'Album change failed', cancelled: 'Album loading cancelled',
     } : {preparing:'Preparing photo', sending:'Sending to frame', waiting:'Refreshing e-ink display', complete:'Frame updated', failed:'Frame update failed'};
     let message = job.message || (kind === 'album' ? job.album_name || 'Preparing your album…' : 'Please wait while the frame updates.');
     if (kind === 'album' && job.phase === 'checking' && job.total != null) message = `${job.completed} of ${job.total} photos ready. ${job.album_name || ''}`;
@@ -108,7 +110,7 @@
       cancel.disabled = cancelling;
     }
   }
-  async function refreshWorkspace() {
+  async function refreshWorkspace(album) {
     // A job started on another page must not replace a Settings form or its edits.
     if (document.body.dataset?.page === 'settings') return;
     const panel = document.querySelector('[data-settings-panel="album"] > summary');
@@ -119,9 +121,22 @@
     if (intent) headers['X-Photoframe-Render-Intent'] = intent;
     const response = await fetch('/partials/workspace', {headers, cache:'no-store', signal:AbortSignal.timeout(10000)});
     if (!response.ok) throw new Error('Workspace refresh unavailable');
-    htmx.swap('#workspace', await response.text(), {swapStyle:'outerHTML'});
+    const html = await response.text();
+    const restoreFocus = document.activeElement?.closest('#album-settings, [data-activity-cancel]')
+      || (document.activeElement === document.body && panel?.parentElement.open);
+    if (panel && album.phase === 'cancelled' && pendingAlbumSelection
+        && JSON.stringify(pendingAlbumSelection.ids) === JSON.stringify(album.album_ids)) {
+      pendingAlbumSelection = null;
+    }
+    htmx.swap('#workspace', html, {swapStyle:'outerHTML'});
     const next = document.querySelector('[data-settings-panel="album"] > summary');
     if (next && Number.isFinite(top)) window.scrollBy(0, next.getBoundingClientRect().top - top);
+    if (album.phase !== 'complete' && album.message) announceAlbum(album.message);
+    if (restoreFocus) {
+      const target = document.querySelector('[data-album-count]') || next;
+      target?.focus({preventScroll: true});
+      target?.scrollIntoView({block: 'nearest'});
+    }
   }
   async function poll() {
     clearTimeout(timer);
@@ -139,7 +154,7 @@
       state = next;
       render();
       if (finished) {
-        await refreshWorkspace();
+        await refreshWorkspace(album);
         refreshedAlbum = `${album.id}:${album.phase}`;
       }
     } catch (_) {
@@ -177,12 +192,17 @@
     announceAlbum('Album change in progress. Follow the pinned status below.');
     show('Starting album change', 'Loading the album. Your current frame stays visible.', true);
     try {
-      const response = await fetch(form.hasAttribute?.('data-album-refresh-form') ? '/api/album/refresh' : '/api/album/select', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({album_id:new FormData(form).get('album_id')}), signal:AbortSignal.timeout(15000)});
+      const selection = form.hasAttribute?.('data-album-confirm-form');
+      const payload = selection ? {album_ids: new FormData(form).getAll('album_id')} : {};
+      const response = await fetch(selection ? '/api/album/select' : '/api/album/refresh', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || result.detail || 'Unable to start the album change.');
       trackedAlbum = result.id || result.album?.id;
       state = null;
-    } catch (error) { localError = error.message; show('Album change not confirmed', `${error.message} Reconnecting to check whether it started.`, false, true); }
+    } catch (error) { localError = error.message; announceAlbum(error.message); show('Album change not confirmed', `${error.message} Reconnecting to check whether it started.`, false, true); }
     finally { submitting = false; await poll(); }
   }, true);
   document.addEventListener('htmx:afterSwap', render);
